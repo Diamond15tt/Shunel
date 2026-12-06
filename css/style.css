@@ -2539,5 +2539,943 @@
 }
 
 /* =========================================================
+   SHUNEL 2.1 — VISUAL POLISH
+   Refinamiento visual adicional
+   Compatible con Shunel 2.0
+========================================================= */
+
+/* 01. TOKENS Y COLORES */
+
+:root {
+  --accent-rgb: 255 255 255;
+  --accent-hover: #e8e8e8;
+
+  --surface-hover: rgba(255, 255, 255, .055);
+  --surface-active: rgba(255, 255, 255, .085);
+
+  --border-soft: rgba(255, 255, 255, .08);
+  --border-hover: rgba(255, 255, 255, .17);
+
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+
+  --transition-ui:
+    background-color .22s ease,
+    border-color .22s ease,
+    color .2s ease,
+    transform .25s var(--ease-out);
+}
+
+/* Temas dinámicos */
+
+[data-theme="deep"] {
+  --accent-rgb: 255 255 255;
+}
+
+[data-theme="silver"] {
+  --accent-rgb: 215 215 215;
+}
+
+[data-theme="coral"] {
+  --accent: #ff7777;
+  --accent-soft: #ffaaaa;
+  --accent-muted: rgba(255, 119, 119, .14);
+  --accent-rgb: 255 119 119;
+  --on-accent: #160707;
+}
+
+[data-theme="lime"] {
+  --accent: #d4f078;
+  --accent-soft: #e5f5ad;
+  --accent-muted: rgba(212, 240, 120, .14);
+  --accent-rgb: 212 240 120;
+  --on-accent: #101406;
+}
+
+/* 02. SUPERFICIES REUTILIZABLES */
+
+.glass-surface {
+  background: rgba(24, 24, 27, .72);
+  border: 1px solid var(--border-soft);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .07),
+    0 8px 24px rgba(0, 0, 0, .16);
+
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* 03. TARJETAS PRINCIPALES */
+
+.quick-card,
+.discover-card,
+.stat-card {
+  border-color: var(--border-soft);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .035);
+
+  transition: var(--transition-ui);
+}
+
+.quick-card:first-child {
+  background:
+    linear-gradient(
+      135deg,
+      rgba(244, 63, 94, .13),
+      rgba(244, 63, 94, .025) 75%
+    ),
+    var(--panel);
+}
+
+.quick-card:nth-child(2) {
+  background:
+    linear-gradient(
+      135deg,
+      rgba(56, 189, 248, .11),
+      rgba(56, 189, 248, .02) 75%
+    ),
+    var(--panel);
+}
+
+.quick-card-icon {
+  background: rgba(255, 255, 255, .075);
+  border: 1px solid rgba(255, 255, 255, .06);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quick-card:hover,
+  .discover-card:hover {
+    background-color: var(--surface-hover);
+    border-color: var(--border-hover);
+    transform: translateY(-2px);
+  }
+}
+
+/* 04. JERARQUÍA TIPOGRÁFICA */
+
+.home-greeting h1 {
+  font-size: clamp(32px, 8.6vw, 46px);
+  letter-spacing: -.045em;
+  line-height: 1.07;
+}
+
+.page-heading h1,
+.section-heading h2 {
+  letter-spacing: -.035em;
+}
+
+.track-title,
+.mini-player-title {
+  font-weight: 700;
+  letter-spacing: -.015em;
+}
+
+.track-artist,
+.mini-player-artist {
+  font-weight: 400;
+  letter-spacing: -.005em;
+}
+
+.text-button {
+  white-space: nowrap;
+  transition:
+    color .2s ease,
+    transform .2s var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .text-button:hover {
+    color: var(--text);
+    transform: translateX(2px);
+  }
+}
+
+/* 05. PORTADAS */
+
+.track-art,
+.album-art,
+.mini-player-art,
+.full-player-art {
+  object-position: center;
+}
+
+.track-art,
+.album-art {
+  overflow: hidden;
+}
+
+.album-card .album-art,
+.playlist-card .album-art {
+  border: 1px solid rgba(255, 255, 255, .055);
+  box-shadow: 0 5px 18px rgba(0, 0, 0, .18);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .album-card:hover img,
+  .playlist-card:hover img {
+    transform: scale(1.045);
+  }
+}
+
+/* 06. TRACK ROWS */
+
+.track-row {
+  transition:
+    background-color .2s ease,
+    border-color .2s ease,
+    transform .2s var(--ease-out);
+}
+
+.track-row.playing {
+  background:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, .075),
+      rgba(255, 255, 255, .015)
+    );
+  border-color: rgba(255, 255, 255, .09);
+}
+
+.track-row.playing .track-title {
+  color: var(--accent);
+}
+
+.track-row.playing .playing-indicator span {
+  background: var(--accent);
+}
+
+.track-actions button {
+  flex-shrink: 0;
+}
+
+/* 07. FAVORITOS */
+
+.favorite-button.active {
+  color: #fb7185;
+}
+
+.favorite-button.active svg {
+  fill: #fb7185;
+  stroke: #fb7185;
+}
+
+.favorite-button:active svg {
+  transform: scale(1.15);
+}
+
+/* 08. MINI REPRODUCTOR */
+
+.mini-player {
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 18px;
+
+  background:
+    linear-gradient(
+      145deg,
+      rgba(255, 255, 255, .065),
+      transparent 65%
+    ),
+    rgba(23, 23, 26, .86);
+
+  -webkit-backdrop-filter: blur(22px) saturate(155%);
+  backdrop-filter: blur(22px) saturate(155%);
+
+  box-shadow:
+    0 10px 32px rgba(0, 0, 0, .32),
+    inset 0 1px 0 rgba(255, 255, 255, .12);
+}
+
+.mini-player-art {
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, .08);
+}
+
+.mini-player-controls button {
+  transition: var(--transition-ui);
+}
+
+.mini-player-controls button:active {
+  transform: scale(.88);
+}
+
+.mini-player-progress {
+  height: 3px;
+  background: rgba(255, 255, 255, .13);
+}
+
+.mini-player-progress-fill {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), .28);
+}
+
+/* 09. BARRA INFERIOR */
+
+.bottom-nav {
+  border: 1px solid rgba(255, 255, 255, .12);
+
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, .075),
+      rgba(255, 255, 255, .012)
+    ),
+    rgba(20, 20, 23, .85);
+
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+
+.bottom-nav-item {
+  transition: var(--transition-ui);
+}
+
+.bottom-nav-item.active {
+  color: var(--accent);
+  background: rgba(var(--accent-rgb), .10);
+}
+
+.bottom-nav-item.active .bottom-nav-icon svg {
+  stroke-width: 2.2;
+}
+
+/* 10. BOTONES */
+
+.primary-button {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 3px 12px rgba(var(--accent-rgb), .12);
+}
+
+.primary-button:active {
+  transform: scale(.95);
+  background: var(--accent-hover);
+}
+
+.icon-button {
+  background: rgba(255, 255, 255, .055);
+  border-color: rgba(255, 255, 255, .09);
+}
+
+.icon-button:active,
+.track-actions button:active {
+  background: var(--surface-active);
+}
+
+/* 11. CARRUSELES */
+
+.horizontal-scroll,
+.music-carousel,
+.artist-carousel {
+  scroll-behavior: smooth;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.horizontal-scroll > *,
+.music-carousel > *,
+.artist-carousel > * {
+  scroll-snap-align: start;
+}
+
+/* 12. SKELETON */
+
+.skeleton {
+  background: linear-gradient(
+    110deg,
+    #171717 20%,
+    #252525 40%,
+    #171717 60%
+  );
+  background-size: 200% 100%;
+}
+
+/* 13. ESTADOS VACÍOS */
+
+.empty-state {
+  border-color: rgba(255, 255, 255, .11);
+  background:
+    radial-gradient(
+      ellipse at center,
+      rgba(255, 255, 255, .035),
+      transparent 75%
+    );
+}
+
+.empty-state svg {
+  opacity: .8;
+}
+
+/* 14. MODALES */
+
+.modal,
+.modal-content {
+  border: 1px solid rgba(255, 255, 255, .10);
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, .42),
+    inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+
+.modal-overlay,
+.overlay {
+  overscroll-behavior: contain;
+}
+
+/* 15. INPUTS */
+
+input,
+textarea,
+select {
+  accent-color: var(--accent);
+}
+
+.search-form:focus-within {
+  border-color: rgba(var(--accent-rgb), .4);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .07);
+}
+
+/* 16. ACCESIBILIDAD */
+
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+button,
+.bottom-nav-item,
+.quick-card,
+.discover-card {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button,
+.bottom-nav-item {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 17. PREVENCIÓN DE DESBORDAMIENTOS */
+
+.track-info,
+.mini-player-info,
+.section-heading > div,
+.quick-card > * {
+  min-width: 0;
+}
+
+.track-title,
+.track-artist,
+.mini-player-title,
+.mini-player-artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+img {
+  object-position: center;
+}
+
+/* 18. PANTALLAS ESTRECHAS */
+
+@media (max-width: 360px) {
+  :root {
+    --page-padding: 14px;
+  }
+
+  .quick-access,
+  .home-discover {
+    gap: 8px;
+  }
+
+  .quick-card {
+    padding-inline: 7px;
+    gap: 7px;
+  }
+
+  .mini-player {
+    gap: 7px;
+    padding-inline: 7px;
+  }
+
+  .mini-player-controls button {
+    width: 38px;
+    height: 44px;
+  }
+
+  .bottom-nav {
+    gap: 0;
+    padding: 4px;
+  }
+
+  .bottom-nav-item {
+    font-size: 10px;
+  }
+}
+
+/* 19. TABLETS Y PANTALLAS GRANDES */
+
+@media (min-width: 700px) {
+  .main-content {
+    padding-inline: clamp(24px, 4vw, 40px);
+  }
+
+  .album-grid,
+  .playlist-grid {
+    column-gap: 20px;
+    row-gap: 24px;
+  }
+}
+
+/* 20. REDUCCIÓN DE MOVIMIENTO */
+
+@media (prefers-reduced-motion: reduce) {
+  .playing-indicator span,
+  .skeleton::after,
+  .shimmer {
+    animation: none;
+  }
+
+  .album-card,
+  .playlist-card,
+  .track-row,
+  .quick-card,
+  .discover-card,
+  .mini-player,
+  .bottom-nav {
+    transition: none;
+  }
+}
+
+/* 21. REDUCCIÓN DE TRANSPARENCIA */
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-surface,
+  .mini-player,
+  .bottom-nav {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: #18181b;
+  }
+}
+
+/* =========================================================
+   END — SHUNEL 2.1 VISUAL POLISH
+========================================================= */
+
+/* =========================================================
+   SHUNEL 2.2 — HOME & PLAYER REFINEMENT
+   Correcciones sobre las clases existentes de Shunel 2.0
+========================================================= */
+
+/* 01. VARIABLES DE POSICIÓN */
+
+:root {
+  --nav-height: 64px;
+  --nav-gap: 10px;
+  --mini-height: 60px;
+  --mini-nav-separation: 9px;
+
+  --surface-1: #111317;
+  --surface-2: #181b21;
+  --surface-floating: #1e222a;
+
+  --accent-soft: rgba(var(--accent-rgb), .12);
+  --accent-border: rgba(var(--accent-rgb), .2);
+}
+
+/* Mantener los dos controles flotantes alineados */
+
+.mini-player {
+  z-index: 30;
+  bottom: calc(
+    var(--chrome-bottom) +
+    var(--mini-nav-separation)
+  );
+
+  min-height: var(--mini-height);
+  border-radius: 20px;
+
+  padding: 8px 14px 9px 10px;
+
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, .45),
+    0 2px 6px rgba(0, 0, 0, .3);
+
+  transition:
+    transform .2s cubic-bezier(.2, .8, .2, 1),
+    background-color .2s ease;
+}
+
+/* Elimina el borde adicional que genera la capa de vidrio */
+
+.mini-player::before {
+  content: none;
+}
+
+/* Barra de navegación */
+
+.bottom-nav {
+  z-index: 40;
+  height: var(--nav-height);
+
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 32px;
+
+  background: rgba(18, 20, 26, .85);
+
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, .38),
+    inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+
+/* Separación limpia entre reproductor y navegación */
+
+.mini-player,
+.bottom-nav {
+  width: calc(100% - 24px);
+  max-width: 560px;
+}
+
+/* 02. CONTROLES DEL MINI REPRODUCTOR */
+
+.mini-player {
+  gap: 12px;
+}
+
+.mini-player-art {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+
+  border: 1px solid rgba(255, 255, 255, .08);
+}
+
+.mini-player-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mini-player-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.mini-player-controls button {
+  width: 36px;
+  min-width: 36px;
+  height: 44px;
+  flex: 0 0 auto;
+}
+
+/* Botón central de reproducción.
+   Se asume el orden: anterior, play/pausa, siguiente. */
+
+.mini-player-controls button:nth-child(2) {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+
+  border-radius: 50%;
+  background: #ffffff;
+  color: #080808;
+
+  box-shadow: 0 4px 14px rgba(255, 255, 255, .18);
+}
+
+.mini-player-controls button:nth-child(2) svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 2.2;
+}
+
+.mini-player-controls button:nth-child(2):active {
+  transform: scale(.96);
+  background: #e8e8e8;
+}
+
+/* Progreso separado de los controles */
+
+.mini-player-progress {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+
+  height: 2.5px;
+  border-radius: 999px;
+
+  background: rgba(255, 255, 255, .12);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.mini-player-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), .28);
+}
+
+/* 03. HEADER */
+
+.topbar .icon-button,
+.topbar .profile-button {
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+
+  display: grid;
+  place-items: center;
+
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, .09);
+}
+
+.topbar .icon-button svg,
+.topbar .profile-button svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.75;
+}
+
+.mobile-brand {
+  gap: 10px;
+  align-items: center;
+  letter-spacing: -.02em;
+}
+
+.mobile-brand strong {
+  font-weight: 700;
+  letter-spacing: -.02em;
+}
+
+.topbar .profile-button {
+  background: rgba(255, 255, 255, .055);
+}
+
+.topbar .icon-button:active,
+.topbar .profile-button:active {
+  transform: scale(.94);
+}
+
+/* 04. ESPACIADO DE LA PANTALLA PRINCIPAL */
+
+.section-heading {
+  align-items: baseline;
+  margin-top: 24px;
+  margin-bottom: 12px;
+}
+
+.section-heading h2 {
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.section-heading .text-button {
+  min-height: 30px;
+  padding: 4px 10px;
+  margin: 0;
+
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .06);
+  color: #d1d5db;
+
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.section-heading .text-button:active {
+  background: rgba(255, 255, 255, .12);
+}
+
+/* Estado vacío más compacto */
+
+.empty-state {
+  min-height: 0;
+  padding: 24px 16px;
+  gap: 6px;
+
+  border: 1px dashed rgba(255, 255, 255, .12);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .018);
+}
+
+.empty-state svg {
+  width: 25px;
+  height: 25px;
+  margin-bottom: 4px;
+  opacity: .65;
+}
+
+.empty-state strong {
+  font-size: 14px;
+}
+
+.empty-state p {
+  color: #9ca3af;
+  font-size: 13px;
+}
+
+/* 05. SECCIÓN EXPLORA MÚSICA */
+
+.home-discover {
+  gap: 10px;
+}
+
+.discover-card {
+  min-height: 92px;
+  aspect-ratio: 16 / 10;
+
+  border-radius: 16px;
+
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .1),
+    0 5px 18px rgba(0, 0, 0, .15);
+}
+
+.discover-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, .055),
+      transparent 45%
+    );
+}
+
+/* 06. FAVORITOS Y BIBLIOTECA */
+
+.quick-card {
+  border-radius: 20px;
+  padding: 8px 12px;
+  gap: 12px;
+}
+
+.quick-card:first-child {
+  border-color: rgba(244, 63, 94, .22);
+}
+
+.quick-card:nth-child(2) {
+  border-color: rgba(96, 165, 250, .20);
+}
+
+.quick-card-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 10px;
+}
+
+.quick-card:first-child .quick-card-icon {
+  color: #fb7185;
+}
+
+.quick-card:nth-child(2) .quick-card-icon {
+  color: #93c5fd;
+}
+
+/* 07. NAVEGACIÓN ACTIVA */
+
+.bottom-nav-item {
+  transition:
+    color .2s cubic-bezier(.2, .8, .2, 1),
+    background-color .2s cubic-bezier(.2, .8, .2, 1),
+    transform .2s cubic-bezier(.2, .8, .2, 1);
+}
+
+.bottom-nav-item.active {
+  background: rgba(255, 255, 255, .10);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.bottom-nav-item:not(.active) {
+  color: #8a8f98;
+}
+
+/* 08. ESPACIO INFERIOR PARA EL CONTENIDO */
+
+body:has(.mini-player:not([hidden])) .main-content {
+  padding-bottom: calc(
+    var(--chrome-bottom) +
+    var(--mini-height) +
+    var(--mini-nav-separation) +
+    40px
+  );
+}
+
+/* 09. EVITAR DESBORDAMIENTOS */
+
+body {
+  overflow-x: clip;
+}
+
+@supports not (overflow: clip) {
+  body {
+    overflow-x: hidden;
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+/* 10. PANTALLAS PEQUEÑAS */
+
+@media (max-width: 360px) {
+  .mini-player {
+    gap: 7px;
+    padding-inline: 8px;
+  }
+
+  .mini-player-controls {
+    gap: 2px;
+  }
+
+  .mini-player-controls button {
+    width: 32px;
+    min-width: 32px;
+  }
+
+  .mini-player-controls button:nth-child(2) {
+    width: 40px;
+    min-width: 40px;
+  }
+
+  .mini-player-art {
+    width: 40px;
+    height: 40px;
+  }
+
+  .section-heading h2 {
+    font-size: 18px;
+  }
+}
+
+/* 11. REDUCIR MOVIMIENTO */
+
+@media (prefers-reduced-motion: reduce) {
+  .mini-player,
+  .bottom-nav-item,
+  .quick-card,
+  .discover-card {
+    transition: none;
+  }
+}
+
+/* =========================================================
+   END — SHUNEL 2.2
+========================================================= */
+
+/* =========================================================
    END — SHUNEL 2.0
 ========================================================= */
