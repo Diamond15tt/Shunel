@@ -1699,21 +1699,37 @@ function bindFullPlayerEvents() {
   document.getElementById("fullProgressBar")?.addEventListener("change", handleSeekInput);
 }
 
+
 function bindPlayerEvents() {
   ui.elements.playButton?.addEventListener("click", togglePlayback);
   ui.elements.nextButton?.addEventListener("click", () => playNext());
   ui.elements.previousButton?.addEventListener("click", playPrevious);
-  ui.elements.favoriteCurrent?.addEventListener("click", () => { if (currentTrack) toggleFavorite(currentTrack); });
-  ui.elements.volumeBar?.addEventListener("input", event => player?.setVolume(Number(event.target.value)));
+
+  ui.elements.favoriteCurrent?.addEventListener("click", () => {
+    if (currentTrack) toggleFavorite(currentTrack);
+  });
+
+  ui.elements.volumeBar?.addEventListener("input", event => {
+    player?.setVolume(Number(event.target.value));
+  });
+
   ui.elements.progressBar?.addEventListener("change", handleSeekInput);
-  
-document.querySelector(".now-playing")?.addEventListener("click", event => {
-  if (event.target.closest("button")) return;
-  openFullPlayer();
-});
+
+  // Abrir reproductor grande desde el mini reproductor
+  ui.elements.playerDock?.addEventListener("click", event => {
+    const target = event.target;
+
+    if (!(target instanceof Element)) return;
+    if (!target.closest(".now-playing")) return;
+    if (target.closest("button, input")) return;
+
+    openFullPlayer();
+  });
 
   bindFullPlayerEvents();
 }
+;
+
 
 function bindControlChips() {
   document.getElementById("shunelAutoplayToggle")?.addEventListener("click", toggleAutoplay);
