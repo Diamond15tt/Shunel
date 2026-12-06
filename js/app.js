@@ -1706,10 +1706,12 @@ function bindPlayerEvents() {
   ui.elements.favoriteCurrent?.addEventListener("click", () => { if (currentTrack) toggleFavorite(currentTrack); });
   ui.elements.volumeBar?.addEventListener("input", event => player?.setVolume(Number(event.target.value)));
   ui.elements.progressBar?.addEventListener("change", handleSeekInput);
-  document.querySelector(".player-dock")?.addEventListener("click", event => {
-    if (event.target.closest("button") || event.target.closest("input")) return;
-    openFullPlayer();
-  });
+  
+document.querySelector(".now-playing")?.addEventListener("click", event => {
+  if (event.target.closest("button")) return;
+  openFullPlayer();
+});
+
   bindFullPlayerEvents();
 }
 
