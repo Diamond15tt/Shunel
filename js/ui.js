@@ -398,7 +398,7 @@ export class ShunelUI {
 
       // Optional additions
       fullPlayerTitleRegion: get("fullPlayerTitleRegion"),
-      mainContent: get("mainContent"),
+      mainContent: get("main-content"),
       playerDock: document.querySelector(".player-dock"),
       youtubePlayerHost: get("youtubePlayerHost")
     };
@@ -2366,76 +2366,69 @@ export class ShunelUI {
      20. NAVIGATION
   ========================================================================= */
 
-  showView(name) {
-    const safeName = cleanText(
-      name,
-      "",
-      80
+  
+showView(name) {
+  const safeName = cleanText(name, "", 80);
+
+  if (!safeName) return false;
+
+  const views = [
+    ...document.querySelectorAll(".view")
+  ];
+
+  const target = document.getElementById(
+    `view-${safeName}`
+  );
+
+  if (!target || !views.includes(target)) {
+    this.log("No se encontró la vista:", safeName);
+    return false;
+  }
+
+  // Solo una pantalla puede estar activa.
+  for (const view of views) {
+    const active = view === target;
+
+    view.classList.toggle("active", active);
+
+    view.setAttribute(
+      "aria-hidden",
+      String(!active)
     );
 
-    if (!safeName) return false;
+    this.setInert(view, !active);
+  }
 
-    const views = document.querySelectorAll(".view");
+  // Solo se actualiza la navegación inferior.
+  // Los accesos rápidos conservan su apariencia.
+  const navItems = document.querySelectorAll(
+    ".bottom-nav-item"
+  );
 
-    let targetFound = false;
+  for (const button of navItems) {
+    const active =
+      button.dataset.view === safeName;
 
-    for (const view of views) {
-      const active =
-        view.id === `view-${safeName}`;
+    button.classList.toggle("active", active);
 
-      if (active) {
-        targetFound = true;
-      }
-
-      view.classList.toggle(
-        "active",
-        active
-      );
-
-      this.setInert(
-        view,
-        !active
-      );
-    }
-
-    const navItems = document.querySelectorAll(
-      ".bottom-nav-item, [data-view]"
-    );
-
-    for (const button of navItems) {
-      const active =
-        button.dataset.view === safeName;
-
-      button.classList.toggle(
-        "active",
-        active
-      );
-
-      if (active) {
-        button.setAttribute(
-          "aria-current",
-          "page"
-        );
-      } else {
-        button.removeAttribute("aria-current");
-      }
-    }
-
-    if (targetFound) {
-      this.activeView = safeName;
+    if (active) {
+      button.setAttribute("aria-current", "page");
     } else {
-      this.log(
-        "No se encontró la vista:",
-        safeName
-      );
+      button.removeAttribute("aria-current");
     }
-
-    return targetFound;
   }
 
-  getActiveView() {
-    return this.activeView;
-  }
+  this.activeView = safeName;
+
+  // Cada cambio de pantalla comienza desde arriba.
+  window.scrollTo({
+    top: 0,
+    left: 0,
+    behavior: "instant"
+  });
+
+  return true;
+}
 
   /* =========================================================================
      21. LIBRARY FILTERS

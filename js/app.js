@@ -380,20 +380,22 @@ function setupMediaSession() {
    // 6. NAVEGACIÓN
    ========================================================================= */
 
+
 function navigateToView(viewName) {
-  if (!viewName) return;
-  const target = document.getElementById(`view-${viewName}`);
-  if (!target) {
-    console.warn(`[Shunel] Vista no encontrada: ${viewName}`);
-    return;
+  if (!viewName) return false;
+
+  const success = ui.showView(viewName);
+
+  if (!success) {
+    console.warn(
+      `[Shunel] Vista no encontrada: ${viewName}`
+    );
+    return false;
   }
-  ui.showView(viewName);
-  document.querySelectorAll(".bottom-nav-item").forEach(button => {
-    const active = button.dataset.view === viewName;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-current", active ? "page" : "false");
-  });
+
+  return true;
 }
+
 
 function bindNavigation() {
   document.querySelectorAll("[data-view]").forEach(button => {
@@ -408,11 +410,12 @@ function bindNavigation() {
   document.addEventListener("click", event => {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    if (target.closest("#openLyricsButton")) {
-      event.preventDefault();
-      navigateToView("lyrics");
-      closeFullPlayer();
-    }
+if (target.closest("#openLyricsButton")) {
+  event.preventDefault();
+  
+  closeFullPlayer();
+  navigateToView("lyrics");
+}
     if (target.closest("#profileButton")) {
       navigateToView("library");
     }
