@@ -2,7 +2,7 @@
 const SEARCH_ENDPOINT = '/api/search';
 
 export async function discoverTracks(query, options = {}) {
-  const value = String(query || '').trim().slice(0, 180);
+  const value = String(query || '').trim().slice(0, 150);
   if (!value) return [];
   const params = new URLSearchParams({ q: value });
   const response = await fetch(`${SEARCH_ENDPOINT}?${params}`, { signal: options.signal, headers: { Accept: 'application/json' } });

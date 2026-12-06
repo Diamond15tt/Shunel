@@ -40,7 +40,7 @@ const CONFIG = Object.freeze({
   version: "5.0",
 
   maxQueryLength: 150,
-  minQueryLength: 1,
+  minQueryLength: 2,
 
   timeout: 15000,
 
