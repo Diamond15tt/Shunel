@@ -1700,6 +1700,7 @@ function bindFullPlayerEvents() {
 }
 
 
+
 function bindPlayerEvents() {
   ui.elements.playButton?.addEventListener("click", togglePlayback);
   ui.elements.nextButton?.addEventListener("click", () => playNext());
@@ -1715,22 +1716,47 @@ function bindPlayerEvents() {
 
   ui.elements.progressBar?.addEventListener("change", handleSeekInput);
 
-  // Abrir reproductor grande desde el mini reproductor
+  // Abrir reproductor grande desde cualquier zona libre del mini reproductor.
   ui.elements.playerDock?.addEventListener("click", event => {
     const target = event.target;
 
     if (!(target instanceof Element)) return;
-    if (!target.closest(".now-playing")) return;
-    if (target.closest("button, input")) return;
+
+    // Los controles mantienen su función original.
+    if (
+      target.closest(
+        "button, input, a, select, textarea, [role='button']"
+      )
+    ) {
+      return;
+    }
 
     openFullPlayer();
   });
+} // ESTA LLAVE FALTABA
 
-  bindFullPlayerEvents();
-}
-;
+  ui.elements.volumeBar?.addEventListener("input", event => {
+    player?.setVolume(Number(event.target.value));
+  });
 
+  ui.elements.progressBar?.addEventListener("change", handleSeekInput);
 
+// Abrir reproductor grande desde cualquier zona libre del mini reproductor.
+ui.elements.playerDock?.addEventListener("click", event => {
+  const target = event.target;
+  
+  if (!(target instanceof Element)) return;
+  
+  // Los controles mantienen su función original.
+  if (
+    target.closest(
+      "button, input, a, select, textarea, [role='button']"
+    )
+  ) {
+    return;
+  }
+  openFullPlayer();
+});
 function bindControlChips() {
   document.getElementById("shunelAutoplayToggle")?.addEventListener("click", toggleAutoplay);
   document.getElementById("shunelShuffleToggle")?.addEventListener("click", toggleShuffle);
@@ -2000,9 +2026,8 @@ function bindFeatureEvents() {
   document.querySelectorAll("[data-mood]").forEach(button => {
     button.addEventListener("click", () => void runDiscovery("", button.dataset.mood));
   });
-  document.getElementById("shunelAIForm")?.addEventListener("submit", handleAIMessage);
-  bindModEvents();
-  bindControlChips();
+document.getElementById("shunelAIForm")?.addEventListener("submit", handleAIMessage);
+bindModEvents();
 }
 
 function bindEvents() {
@@ -2017,7 +2042,6 @@ function bindEvents() {
   bindKeyboard();
   bindLifecycle();
 }
-
 /* =========================================================================
    // 29. API DE DEPURACIÓN (consola: shunel.getState())
    ========================================================================= */

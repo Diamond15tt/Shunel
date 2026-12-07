@@ -1787,5 +1787,95 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
 }
 
 /* =========================================================
+   14. SHUNEL — PLAYER INTERACTION FIX
+   Compatibilidad táctil iOS / Android
+   Conserva los selectores y funciones existentes.
+========================================================= */
+
+/* El dock conserva su propia capa de interacción. */
+.player-dock {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  pointer-events: auto;
+}
+
+/* La zona de canción debe recibir los toques directamente. */
+.player-dock .now-playing {
+  position: relative;
+  z-index: 5;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+}
+
+/* Portada y textos no deben crear superficies independientes
+   que compliquen la detección del toque en la zona de canción. */
+.player-dock .current-art,
+.player-dock .now-playing-text,
+.player-dock .current-title,
+.player-dock .current-channel {
+  pointer-events: none;
+}
+
+/* Los botones conservan su funcionamiento independiente. */
+.player-dock button {
+  position: relative;
+  z-index: 6;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+/* El reproductor grande debe quedar por encima del dock. */
+.full-player {
+  pointer-events: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.full-player.active {
+  pointer-events: auto;
+  visibility: visible;
+  opacity: 1;
+}
+
+/* Evita que el dock interfiera cuando el reproductor grande
+   ya está abierto. */
+body.full-player-open .player-dock {
+  pointer-events: none;
+}
+
+/* Evita que una cola cerrada intercepte toques. */
+.queue-panel:not(.active) {
+  pointer-events: none;
+}
+
+/* Evita que un menú cerrado intercepte toques. */
+.player-menu[hidden] {
+  display: none !important;
+  pointer-events: none;
+}
+
+/* Mantiene el comportamiento táctil en Safari. */
+@supports (-webkit-touch-callout: none) {
+  .player-dock,
+  .player-dock .now-playing {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+}
+
+/* Respeta la interacción con teclado. */
+.player-dock .now-playing:focus-visible {
+  outline: 2px solid var(--player-focus);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
+/* =========================================================
+   FIN — INTERACTION FIX
+========================================================= */
+
+/* =========================================================
    FIN — SHUNEL PLAYER SYSTEM 4.0
 ========================================================= */
