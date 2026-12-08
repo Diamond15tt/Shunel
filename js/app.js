@@ -68,6 +68,7 @@ let lastSearchQuery = "";
 let lastQueueTrigger = null;
 let lastFullPlayerTrigger = null;
 let lastQueueSnapshot = null;
+let lastDockTapAt = 0;
 
 const mediaSession = navigator.mediaSession || null;
 const isIOSDevice =
@@ -2300,19 +2301,35 @@ function bindModEvents() {
    23. REPRODUCTOR, GESTOS TÁCTILES, COMPARTIR Y CONTROLES
    ========================================================================= */
 
+function syncFullPlayerDOM(open) {
+  const fullPlayer = document.getElementById("fullPlayer");
+  if (!fullPlayer) return;
+  fullPlayer.classList.toggle("active", open);
+  fullPlayer.setAttribute("aria-hidden", String(!open));
+  if ("inert" in fullPlayer) fullPlayer.inert = !open;
+  document.body.classList.toggle("full-player-open", open);
+  if (ui.state) ui.state.fullPlayerOpen = open;
+}
+
 function openFullPlayer() {
   if (!currentTrack) {
     ui.toastMessage("Primero elige una canción.");
     return;
   }
+  const now = Date.now();
+  if (now - lastDockTapAt < 250) return;
+  lastDockTapAt = now;
+
   if (document.activeElement instanceof HTMLElement) {
     lastFullPlayerTrigger = document.activeElement;
   }
   ui.toggleFullPlayer(true);
+  syncFullPlayerDOM(true);
 }
 
 function closeFullPlayer() {
   ui.toggleFullPlayer(false);
+  syncFullPlayerDOM(false);
   if (lastFullPlayerTrigger?.isConnected) {
     requestAnimationFrame(() => lastFullPlayerTrigger?.focus?.());
   }
@@ -2445,14 +2462,41 @@ function bindPlayerEvents() {
   });
   ui.elements.progressBar?.addEventListener("change", handleSeekInput);
 
-  ui.elements.playerDock?.addEventListener("click", event => {
+  const dock = ui.elements.playerDock || document.getElementById("playerDock");
+  const nowPlaying = dock?.querySelector(".now-playing");
+
+  const handleDockActivate = event => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest("button, input, a, select, textarea, [role='button']")) {
       return;
     }
     openFullPlayer();
-  });
+  };
+
+  dock?.addEventListener("click", handleDockActivate);
+
+  if (nowPlaying) {
+    let tapStartX = 0;
+    let tapStartY = 0;
+    nowPlaying.addEventListener("touchstart", event => {
+      if (event.touches.length !== 1) return;
+      tapStartX = event.touches[0].clientX;
+      tapStartY = event.touches[0].clientY;
+    }, { passive: true });
+
+    nowPlaying.addEventListener("touchend", event => {
+      if (event.changedTouches.length !== 1) return;
+      const dx = Math.abs(event.changedTouches[0].clientX - tapStartX);
+      const dy = Math.abs(event.changedTouches[0].clientY - tapStartY);
+      if (dx < 12 && dy < 12) {
+        const target = event.target;
+        if (target instanceof Element && !target.closest("button, input, a")) {
+          openFullPlayer();
+        }
+      }
+    }, { passive: true });
+  }
 
   bindFullPlayerEvents();
   bindControlChips();
