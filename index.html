@@ -1295,8 +1295,73 @@
        // lyrics-studio.js va primero porque es script clásico y se ejecuta
        // antes que app.js (módulo diferido).
        // ================================================================ -->
+       
   <script src="/js/lyrics-studio.js"></script>
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="/js/app.js">
+        // // Diagnóstico + apertura garantizada de #fullPlayer en iOS
+    const fpEl = document.getElementById("fullPlayer");
+    const dockEl = document.getElementById("playerDock");
+    if (fpEl && fpEl.parentElement !== document.body) {
+      // // Saca #fullPlayer de .app-shell por si algún transform/contain lo atrapa
+      document.body.appendChild(fpEl);
+    }
+
+    const forceOpenFP = () => {
+      if (!fpEl) return;
+      fpEl.classList.add("active");
+      fpEl.setAttribute("aria-hidden", "false");
+      if ("inert" in fpEl) fpEl.inert = false;
+      fpEl.style.cssText = "position:fixed!important;inset:0!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;transform:none!important;z-index:9999!important;";
+      document.body.classList.add("full-player-open");
+    };
+
+    const forceCloseFP = () => {
+      if (!fpEl) return;
+      fpEl.classList.remove("active");
+      fpEl.setAttribute("aria-hidden", "true");
+      if ("inert" in fpEl) fpEl.inert = true;
+      fpEl.style.cssText = "";
+      document.body.classList.remove("full-player-open");
+    };
+
+    let lastForceTap = 0;
+    const handleTapByCoords = event => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("#closeFullPlayer")) {
+        forceCloseFP();
+        return;
+      }
+      if (!dockEl || fpEl?.classList.contains("active")) return;
+
+      const pt = event.changedTouches?.[0] || event;
+      const x = pt.clientX;
+      const y = pt.clientY;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+      const area = dockEl.querySelector(".now-playing") || dockEl;
+      const rect = area.getBoundingClientRect();
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
+
+      if (target instanceof Element && target.closest("#playerDock button, #playerDock input")) return;
+
+      const now = Date.now();
+      if (now - lastForceTap < 300) return;
+      lastForceTap = now;
+
+      if (target instanceof Element && !target.closest("#playerDock")) {
+        const toast = document.getElementById("toast");
+        if (toast) {
+          toast.textContent = `Tap interceptado por: ${target.tagName.toLowerCase()}#${target.id}.${target.className}`;
+          toast.classList.add("show", "visible");
+        }
+      }
+      forceOpenFP();
+    };
+
+    document.addEventListener("touchend", handleTapByCoords, { capture: true, passive: true, signal });
+    document.addEventListener("click", handleTapByCoords, { capture: true, signal });
+
+  </script>
 
   <!-- // ================================================================
        // 21. MEJORAS Y CONEXIÓN CON EL REPO (módulo)
