@@ -1873,9 +1873,75 @@ body.full-player-open .player-dock {
 }
 
 /* =========================================================
-   FIN — INTERACTION FIX
+   15. MEJORAS DE INTERACCIÓN, KARAOKE Y CONEXIÓN CON APP.JS
 ========================================================= */
 
-/* =========================================================
-   FIN — SHUNEL PLAYER SYSTEM 4.0
-========================================================= */
+/* 1) Dock: ampliar el área táctil de .now-playing a toda la altura del dock */
+.player-dock .now-playing {
+  align-self: stretch;
+  min-height: var(--player-tap);
+  padding-block: 2px;
+}
+
+/* Evitar que la barra de progreso de 3px toque las esquinas redondeadas */
+.player-dock .progress-row {
+  left: 16px;
+  right: 16px;
+}
+
+/* Asegurar transform: none en el bloque de fix de .full-player.active */
+.full-player.active {
+  transform: none;
+}
+
+/* 2) Cola: alinear los botones nuevos de app.js ("Limpiar Autoplay" / "Deshacer") */
+.queue-panel #shunelQueueTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px var(--queue-pr) 0 var(--queue-pl);
+}
+
+.queue-panel #shunelQueueTools .text-button {
+  min-height: var(--player-tap);
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--player-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 3) Indicador sutil en el dock cuando la radio está activa (html.is-radio) */
+html.is-radio .player-dock {
+  box-shadow:
+    var(--player-shadow),
+    inset 0 0 0 1px var(--player-accent-ring),
+    var(--pg-ring);
+}
+
+/* 4) Letras: soporte para .is-near y karaoke por palabra (.lyric-word) de lyrics.js */
+#lyricsContainer .lyric-line.is-near {
+  color: rgba(255, 255, 255, .68);
+}
+
+#lyricsContainer .lyric-word {
+  display: inline;
+  color: inherit;
+  transition: color var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+
+#lyricsContainer .lyric-word.played {
+  color: rgba(255, 255, 255, .92);
+}
+
+#lyricsContainer .lyric-word.active {
+  color: var(--player-accent);
+  text-shadow: 0 0 14px var(--player-accent-ring);
+}
+
+/* 5) Compartir y botones extra en .full-player-options */
+.full-player-options .text-button {
+  min-height: var(--player-tap);
+}
