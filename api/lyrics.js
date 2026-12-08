@@ -1,6 +1,7 @@
 /* SHUNEL — Lyrics API
  * Vercel Node.js Function: /api/lyrics
- * Multi-provider search with bounded requests, validation and diagnostics.
+ * Multi-provider search with strict matching, YouTube intro offset detection,
+ * circuit breaker, in-flight coalescing, bounded streaming and diagnostics.
  * Runtime: Node.js 20+
  */
 
@@ -13,28 +14,42 @@ const PROVIDERS = Object.freeze({
   youtube: "https://www.youtube.com"
 });
 
+const ALLOWED_ORIGINS = new Set([
+  "https://shunel.vercel.app",
+  "http://localhost:3000",
+  "http://localhost:5173",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:5173"
+]);
+
 const CONFIG = Object.freeze({
-  userAgent: "Shunel/4.0 (+https://shunel.vercel.app)",
+  userAgent: "Shunel/4.1 (+https://shunel.vercel.app)",
   maxTitleLength: 250,
   maxArtistLength: 180,
+  maxAlbumLength: 180,
   maxVideoIdLength: 30,
   maxLyricsLength: 250_000,
   maxLines: 12_000,
   maxResponseBytes: 1_500_000,
-  youtubeMaxBytes: 4_000_000,
-  requestTimeoutMs: 8_000,
-  liriqoTimeoutMs: 11_000,
-  youtubeTimeoutMs: 9_000,
-  totalTimeoutMs: 18_000,
+  youtubeMaxBytes: 3_500_000,
+  requestTimeoutMs: 5_000,
+  liriqoTimeoutMs: 6_000,
+  youtubeTimeoutMs: 5_500,
+  totalTimeoutMs: 8_800,
   maxRetries: 1,
   cacheTtlMs: 60 * 60 * 1000,
-  cacheMaxEntries: 100,
+  negativeCacheTtlMs: 3 * 60 * 1000,
+  cacheMaxEntries: 120,
+  breakerThreshold: 3,
+  breakerCooldownMs: 2 * 60 * 1000,
   minMatchScore: 62,
   earlySyncedScore: 68,
-  earlySyncedQuality: 58,
+  earlySyncedQuality: 72,
   trustedProviderScore: 70,
   minTimedLines: 2,
-  minTimingRatio: 0.5
+  minTimingRatio: 0.5,
+  minIntroDiffSec: 2.5,
+  maxIntroDiffSec: 45
 });
 
 const PROVIDER_NAMES = [
@@ -46,10 +61,13 @@ const PROVIDER_NAMES = [
   "YouTube"
 ];
 
+const ARTIST_STOPWORDS = new Set(["el", "la", "los", "las", "the", "dj", "mc", "y", "e"]);
 const WORD_LEVELS = new Set(["syllable", "word", "character"]);
 const KNOWN_LEVELS = new Set(["syllable", "word", "character", "line", "plain"]);
 
 const memoryCache = new Map();
+const inFlightRequests = new Map();
+const providerBreakers = new Map();
 
 class LyricsHttpError extends Error {
   constructor(message, status = 502, retryable = false) {
@@ -64,7 +82,7 @@ class LyricsHttpError extends Error {
 
 function clean(value, maxLength = 500) {
   return String(value ?? "")
-    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/[\u0000-\u001F\u007F\u200B\uFEFF]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);
@@ -72,6 +90,8 @@ function clean(value, maxLength = 500) {
 
 function normalizeText(value) {
   const base = clean(value, 500)
+    .replace(/[‘’`´]/g, "'")
+    .replace(/[“”]/g, '"')
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
@@ -79,12 +99,12 @@ function normalizeText(value) {
   const result = base
     .replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, " ")
     .replace(
-      /\s[-–—|]\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|live|version|edit|mix|acoustic|mono|stereo|deluxe|radio|single|bonus|explicit|clean)\b.*$/i,
+      /\s[-–—|]\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|live|en\s+vivo|version|edit|mix|acoustic|acustico|mono|stereo|deluxe|radio|single|bonus|explicit|clean)\b.*$/i,
       " "
     )
     .replace(/\b(feat|ft|featuring)\b.*$/i, " ")
     .replace(
-      /\b(official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|lyrics?\s+video|lyric\s+video|video\s+oficial|audio\s+oficial|letra|lyrics|visuali[sz]er)\b/gi,
+      /\b(official\s+(?:music\s+)?(?:video|audio|lyric\s+video)|lyrics?\s+video|lyric\s+video|video\s+oficial|audio\s+oficial|letra|lyrics|visuali[sz]er|4k|hd)\b/gi,
       " "
     )
     .replace(/[^\p{L}\p{N}]+/gu, " ")
@@ -94,29 +114,41 @@ function normalizeText(value) {
   return result || base.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
 }
 
-function normalizeArtist(value) {
-  return normalizeText(value)
-    .replace(/\b(topic|vevo|official|oficial)\b/g, " ")
+function cleanArtistQuery(value) {
+  return clean(value, CONFIG.maxArtistLength)
+    .replace(/\s*[-–—]\s*topic$/i, "")
+    .replace(/\b(vevo|official|oficial)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
+function primaryArtistOf(value) {
+  const cleaned = cleanArtistQuery(value);
+  const split = cleaned.split(/\s*(?:,|&|\bx\b|\bcon\b|\by\b|\bfeat\.?\b|\bft\.?\b|\/)\s*/i);
+  return (split[0] || cleaned).trim();
+}
+
+function normalizeArtist(value, stripStopwords = false) {
+  const norm = normalizeText(value)
+    .replace(/\b(topic|vevo|official|oficial)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!stripStopwords) return norm;
+  const filtered = norm
+    .split(" ")
+    .filter(w => w && !ARTIST_STOPWORDS.has(w))
+    .join(" ");
+  return filtered || norm;
+}
+
 function decodeEntities(value) {
-  // &amp; va al final para no decodificar dos veces (&amp;quot; -> &quot;).
   return String(value ?? "")
     .replace(/&#(\d+);/g, (_, raw) => {
-      try {
-        return String.fromCodePoint(Number(raw));
-      } catch {
-        return "";
-      }
+      try { return String.fromCodePoint(Number(raw)); } catch { return ""; }
     })
     .replace(/&#x([a-f\d]+);/gi, (_, raw) => {
-      try {
-        return String.fromCodePoint(Number.parseInt(raw, 16));
-      } catch {
-        return "";
-      }
+      try { return String.fromCodePoint(Number.parseInt(raw, 16)); } catch { return ""; }
     })
     .replace(/&quot;/gi, '"')
     .replace(/&apos;|&#39;/gi, "'")
@@ -125,8 +157,18 @@ function decodeEntities(value) {
     .replace(/&amp;/gi, "&");
 }
 
+function isSpamOrCreditLine(line) {
+  const t = String(line || "").trim();
+  if (!t) return false;
+  if (/^\s*\[(ar|ti|al|by|re|ve|offset|length|kana|la|tool):/i.test(t)) return true;
+  if (/^(?:composer|lyricist|writer|producer|arreglos|letra\s+por)\s*:/i.test(t)) return true;
+  if (/https?:\/\/|www\.|subscribe|s[ií]gueme\s+en|tracklist\s*:/i.test(t)) return true;
+  return false;
+}
+
 function stripLrcTags(text) {
   return String(text ?? "")
+    .replace(/[\u200B\uFEFF]/g, "")
     .split(/\r?\n/)
     .map(line =>
       line
@@ -134,7 +176,7 @@ function stripLrcTags(text) {
         .replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "")
         .replace(/\s+$/, "")
     )
-    .filter(line => !/^\s*\[(ar|ti|al|by|re|ve|offset|length|kana|la|tool):/i.test(line))
+    .filter(line => !isSpamOrCreditLine(line))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -152,15 +194,10 @@ function validDuration(value) {
 
 function validLyrics(value) {
   if (typeof value !== "string") return false;
-  const text = value.trim();
+  const text = value.replace(/[\u200B\uFEFF]/g, "").trim();
 
-  if (text.length < 20 || text.length > CONFIG.maxLyricsLength) {
-    return false;
-  }
-
-  if (/^(lyrics not found|not found|no lyrics|error|undefined|null)$/i.test(text)) {
-    return false;
-  }
+  if (text.length < 20 || text.length > CONFIG.maxLyricsLength) return false;
+  if (/^(lyrics not found|not found|no lyrics|error|undefined|null)$/i.test(text)) return false;
 
   const visible = text
     .replace(/\[[^\]]+\]/g, "")
@@ -170,23 +207,52 @@ function validLyrics(value) {
   return visible.length >= 15;
 }
 
+function isInstrumentalText(value) {
+  const t = String(value ?? "").replace(/\[[^\]]+\]/g, "").trim();
+  return /^(\[?\s*instrumental\s*\]?|solo\s+instrumental)$/i.test(t);
+}
+
+/* ---------- Circuit Breaker ---------- */
+
+function isBreakerOpen(name) {
+  const state = providerBreakers.get(name);
+  if (!state) return false;
+  if (state.openUntil > Date.now()) return true;
+  if (state.openUntil > 0) providerBreakers.delete(name);
+  return false;
+}
+
+function recordBreakerSuccess(name) {
+  providerBreakers.delete(name);
+}
+
+function recordBreakerFailure(name, isTransient) {
+  if (!isTransient) return;
+  const prev = providerBreakers.get(name) || { failures: 0, openUntil: 0 };
+  const failures = prev.failures + 1;
+  const openUntil = failures >= CONFIG.breakerThreshold
+    ? Date.now() + CONFIG.breakerCooldownMs
+    : 0;
+  providerBreakers.set(name, { failures, openUntil });
+}
+
 /* ---------- Señales, tiempos y red ---------- */
 
 function parseRetryAfter(response) {
   const raw = response.headers.get("retry-after");
-  if (!raw) return 500;
+  if (!raw) return 400;
 
   const seconds = Number(raw);
   if (Number.isFinite(seconds)) {
-    return Math.min(4_000, Math.max(250, seconds * 1_000));
+    return Math.min(2_500, Math.max(200, seconds * 1_000));
   }
 
   const date = Date.parse(raw);
   if (Number.isFinite(date)) {
-    return Math.min(4_000, Math.max(250, date - Date.now()));
+    return Math.min(2_500, Math.max(200, date - Date.now()));
   }
 
-  return 500;
+  return 400;
 }
 
 function abortError() {
@@ -243,7 +309,7 @@ function combineSignals(signals) {
   };
 }
 
-async function readBodyLimited(response, maxBytes = CONFIG.maxResponseBytes) {
+async function readBodyLimited(response, maxBytes = CONFIG.maxResponseBytes, stopMarker = "") {
   const declaredLength = Number(response.headers.get("content-length") || 0);
 
   if (declaredLength > maxBytes) {
@@ -254,8 +320,10 @@ async function readBodyLimited(response, maxBytes = CONFIG.maxResponseBytes) {
   if (!response.body) return "";
 
   const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
   const chunks = [];
   let total = 0;
+  let accumulated = "";
 
   try {
     while (true) {
@@ -268,21 +336,36 @@ async function readBodyLimited(response, maxBytes = CONFIG.maxResponseBytes) {
         throw new LyricsHttpError("Respuesta del proveedor supera el límite permitido.", 502);
       }
 
-      chunks.push(value);
+      if (stopMarker) {
+        accumulated += decoder.decode(value, { stream: true });
+        if (accumulated.includes(stopMarker)) {
+          const endIdx = extractArrayEndAfter(accumulated, stopMarker);
+          if (endIdx > 0) {
+            await reader.cancel().catch(() => {});
+            return accumulated.slice(0, endIdx + 1);
+          }
+        }
+      } else {
+        chunks.push(value);
+      }
     }
   } finally {
     reader.releaseLock();
   }
 
+  if (stopMarker) {
+    accumulated += decoder.decode();
+    return accumulated;
+  }
+
   const merged = new Uint8Array(total);
   let offset = 0;
-
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
 
-  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+  return decoder.decode(merged);
 }
 
 async function fetchText(url, options = {}) {
@@ -291,7 +374,8 @@ async function fetchText(url, options = {}) {
     timeoutMs = CONFIG.requestTimeoutMs,
     headers = {},
     retries = CONFIG.maxRetries,
-    maxBytes = CONFIG.maxResponseBytes
+    maxBytes = CONFIG.maxResponseBytes,
+    stopMarker = ""
   } = options;
 
   const parsedUrl = new URL(url);
@@ -309,8 +393,6 @@ async function fetchText(url, options = {}) {
     const combined = combineSignals([signal, timeoutController.signal]);
 
     try {
-      // Se siguen redirecciones (muchos proveedores y YouTube las usan),
-      // pero el destino final debe seguir siendo HTTPS.
       const response = await fetch(parsedUrl, {
         method: "GET",
         redirect: "follow",
@@ -331,12 +413,12 @@ async function fetchText(url, options = {}) {
         const retryable = response.status === 429 || response.status >= 500;
         const retryDelay = response.status === 429
           ? parseRetryAfter(response)
-          : 350 * (attempt + 1);
+          : 300 * (attempt + 1);
 
         await response.body?.cancel().catch(() => {});
 
         if (retryable && attempt < retries) {
-          await sleep(retryDelay + Math.floor(Math.random() * 180), signal);
+          await sleep(retryDelay + Math.floor(Math.random() * 150), signal);
           continue;
         }
 
@@ -347,7 +429,7 @@ async function fetchText(url, options = {}) {
         );
       }
 
-      return await readBodyLimited(response, maxBytes);
+      return await readBodyLimited(response, maxBytes, stopMarker);
     } catch (error) {
       if (signal?.aborted) throw abortError();
 
@@ -358,12 +440,14 @@ async function fetchText(url, options = {}) {
 
       lastError = failure;
 
+      const code = failure?.cause?.code || failure?.code;
+      const netTransient = code === "ETIMEDOUT" || code === "ECONNRESET" || code === "EAI_AGAIN";
       const retryable = failure?.retryable || failure?.status === 429 ||
-        failure?.status >= 500 || failure?.name === "TypeError";
+        failure?.status >= 500 || failure?.name === "TypeError" || netTransient;
 
       if (!retryable || attempt >= retries) throw failure;
 
-      await sleep(350 * (attempt + 1) + Math.floor(Math.random() * 180), signal);
+      await sleep(300 * (attempt + 1) + Math.floor(Math.random() * 150), signal);
     } finally {
       clearTimeout(timeout);
       combined.cleanup();
@@ -375,7 +459,6 @@ async function fetchText(url, options = {}) {
 
 async function fetchJson(url, options = {}) {
   const text = await fetchText(url, options);
-
   try {
     return JSON.parse(text);
   } catch {
@@ -383,8 +466,6 @@ async function fetchJson(url, options = {}) {
   }
 }
 
-/* Une base + ruta SIN perder el prefijo de la base
- * (new URL("/search", "https://x/api") descartaba "/api"). */
 function makeUrl(base, path, params = {}) {
   const joined = `${String(base).replace(/\/+$/, "")}/${String(path).replace(/^\/+/, "")}`;
   const url = new URL(joined);
@@ -398,7 +479,7 @@ function makeUrl(base, path, params = {}) {
   return url.toString();
 }
 
-/* ---------- Tiempos y LRC ---------- */
+/* ---------- Tiempos, Offset y LRC ---------- */
 
 function startOf(item) {
   return item.start ?? item.time ?? item.timestamp ?? item.offset ??
@@ -409,16 +490,12 @@ function endOf(item) {
   return item.end ?? item.endTime ?? item.end_time;
 }
 
-/* La unidad (segundos o milisegundos) se decide UNA vez para toda la lista.
- * Ninguna canción dura más de 2 h, así que un máximo > 7200 implica ms. */
 function detectTimeScale(values) {
   let max = -Infinity;
-
   for (const value of values) {
     const number = Number(value);
     if (Number.isFinite(number) && number >= 0 && number > max) max = number;
   }
-
   if (max === -Infinity) return 1;
   return max > 7_200 ? 0.001 : 1;
 }
@@ -439,31 +516,146 @@ function formatLrcTime(seconds) {
   return `[${String(minutes).padStart(2, "0")}:${String(wholeSeconds).padStart(2, "0")}.${String(fraction).padStart(2, "0")}]`;
 }
 
+function parseTimestampTag(minStr, secStr, fracStr = "0") {
+  const minutes = Number(minStr);
+  const seconds = Number(secStr);
+  const paddedFrac = fracStr.length === 1 ? Number(fracStr) * 100
+    : fracStr.length === 2 ? Number(fracStr) * 10
+    : Number(fracStr.slice(0, 3));
+  if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || !Number.isFinite(paddedFrac)) return null;
+  return minutes * 60 + seconds + paddedFrac / 1000;
+}
+
+function extractLrcOffsetSeconds(text) {
+  const match = String(text ?? "").match(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im);
+  if (!match) return 0;
+  const ms = Number(match[1]);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 120_000) return 0;
+  return ms / 1000;
+}
+
+function shiftAndCleanLrc(text, offsetSeconds = 0) {
+  const lines = String(text ?? "").replace(/[\u200B\uFEFF]/g, "").split(/\r?\n/);
+  const parsed = [];
+  const plainFallback = [];
+  const lineRe = /^\s*((?:\[\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?\]\s*)+)(.*)$/;
+  const tagRe = /\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^\s*\[offset:/i.test(trimmed)) continue;
+    if (/^\s*\[(ar|ti|al|by|re|ve|length|kana|la|tool):/i.test(trimmed)) continue;
+
+    const match = trimmed.match(lineRe);
+    if (!match) {
+      if (!isSpamOrCreditLine(trimmed)) plainFallback.push(trimmed);
+      continue;
+    }
+
+    const body = match[2].trim();
+    if (isSpamOrCreditLine(body)) continue;
+
+    let tag;
+    tagRe.lastIndex = 0;
+    while ((tag = tagRe.exec(match[1])) !== null) {
+      const t = parseTimestampTag(tag[1], tag[2], tag[3] || "0");
+      if (t === null) continue;
+      const shifted = Math.max(0, t + offsetSeconds);
+      parsed.push({ time: shifted, body });
+    }
+  }
+
+  if (!parsed.length) return plainFallback.join("\n");
+
+  parsed.sort((a, b) => a.time - b.time);
+
+  // Mantener líneas no vacías y pausas instrumentales largas (> 8s)
+  const cleaned = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const cur = parsed[i];
+    if (!cur.body) {
+      const next = parsed[i + 1];
+      if (next && next.time - cur.time >= 8) {
+        cleaned.push({ time: cur.time, body: "♪" });
+      }
+      continue;
+    }
+    const prev = cleaned[cleaned.length - 1];
+    if (prev && Math.abs(prev.time - cur.time) < 0.01 && prev.body === cur.body) continue;
+    cleaned.push(cur);
+  }
+
+  return cleaned.map(item => `${formatLrcTime(item.time)}${item.body}`).join("\n");
+}
+
+function extractInlineWordTimings(lrcText, offsetSeconds = 0) {
+  const inlineRe = /<(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?>([^<\r\n]+)/g;
+  const words = [];
+  let match;
+  while ((match = inlineRe.exec(String(lrcText ?? ""))) !== null && words.length < CONFIG.maxLines * 4) {
+    const start = parseTimestampTag(match[1], match[2], match[3] || "0");
+    const text = decodeEntities(match[4]).trim();
+    if (start === null || !text || text.length > 200) continue;
+    words.push({ text, start: Math.max(0, start + offsetSeconds), end: null });
+  }
+  return validateWordTimings(words);
+}
+
+function validateWordTimings(words) {
+  if (!Array.isArray(words) || !words.length) return [];
+  const sorted = [...words].sort((a, b) => a.start - b.start);
+  const valid = [];
+  for (const w of sorted) {
+    if (!w?.text || !Number.isFinite(w.start) || w.start < 0) continue;
+    let end = Number.isFinite(w.end) && w.end >= w.start ? w.end : null;
+    if (end !== null && end - w.start > 15) end = w.start + 15;
+    const prev = valid[valid.length - 1];
+    if (prev && w.start < prev.start) continue;
+    valid.push({ text: w.text, start: w.start, end });
+  }
+  return valid;
+}
+
 function inspectLrc(text) {
   if (!validLyrics(text)) {
-    return { valid: false, lineCount: 0, timedLineCount: 0, ratio: 0 };
+    return { valid: false, lineCount: 0, timedLineCount: 0, ratio: 0, firstTime: null, lastTime: null, firstLinesText: "" };
   }
 
   const lines = text.split(/\r?\n/);
   let lineCount = 0;
   let timedLineCount = 0;
-  const timestamp = /^\s*\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/;
+  let firstTime = null;
+  let lastTime = null;
+  const sampleTexts = [];
+  const timestamp = /^\s*\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\](.*)$/;
 
   for (const line of lines) {
     const value = line.trim();
-    if (!value || /^\[(ar|ti|al|by|re|ve|offset|length|kana|la|tool):/i.test(value)) {
-      continue;
-    }
+    if (!value || /^\[(ar|ti|al|by|re|ve|offset|length|kana|la|tool):/i.test(value)) continue;
 
     lineCount++;
-    if (timestamp.test(value)) timedLineCount++;
+    const m = value.match(timestamp);
+    if (m) {
+      timedLineCount++;
+      const t = parseTimestampTag(m[1], m[2], m[3] || "0");
+      if (t !== null) {
+        if (firstTime === null && m[4].trim() && m[4].trim() !== "♪") firstTime = t;
+        lastTime = t;
+      }
+      if (sampleTexts.length < 3 && m[4].trim() && m[4].trim() !== "♪") {
+        sampleTexts.push(m[4].replace(/<[^>]+>/g, "").trim());
+      }
+    }
   }
 
   return {
     valid: lineCount > 0,
     lineCount,
     timedLineCount,
-    ratio: lineCount ? timedLineCount / lineCount : 0
+    ratio: lineCount ? timedLineCount / lineCount : 0,
+    firstTime,
+    lastTime,
+    firstLinesText: sampleTexts.join(" ")
   };
 }
 
@@ -481,7 +673,7 @@ function normalizeTimedEntries(entries, duration = 0) {
     const start = toSeconds(startOf(item), scale);
     const text = decodeEntities(item.text ?? item.word ?? "").trim();
 
-    if (start === null || !text || text.length > 1_000) continue;
+    if (start === null || !text || text.length > 1_000 || isSpamOrCreditLine(text)) continue;
     if (duration > 0 && start > duration * 1.25 + 30) continue;
 
     output.push({ time: start, text });
@@ -502,12 +694,10 @@ function entriesToLrc(entries, duration = 0) {
     .join("\n");
 }
 
-/* nestedOnly: solo toma palabras que vengan dentro de line.words / line.syllables. */
-function normalizeWordTimings(entries, duration = 0, nestedOnly = false) {
+function normalizeWordTimings(entries, duration = 0, nestedOnly = false, offsetSeconds = 0) {
   if (!Array.isArray(entries)) return [];
 
   const flat = [];
-
   for (const item of entries.slice(0, CONFIG.maxLines)) {
     if (!item || typeof item !== "object") continue;
 
@@ -525,7 +715,7 @@ function normalizeWordTimings(entries, duration = 0, nestedOnly = false) {
 
   const scale = detectTimeScale(flat.map(startOf));
 
-  return flat.flatMap(item => {
+  const mapped = flat.flatMap(item => {
     const start = toSeconds(startOf(item), scale);
     const end = toSeconds(endOf(item), scale);
     const text = decodeEntities(item.text ?? item.word ?? "").trim();
@@ -535,45 +725,99 @@ function normalizeWordTimings(entries, duration = 0, nestedOnly = false) {
 
     return [{
       text,
-      start,
-      end: end !== null && end >= start ? end : null
+      start: Math.max(0, start + offsetSeconds),
+      end: end !== null && end >= start ? Math.max(0, end + offsetSeconds) : null
     }];
-  }).sort((a, b) => a.start - b.start);
+  });
+
+  return validateWordTimings(mapped);
 }
 
 function createResult(lyrics, source, synced = false, metadata = {}) {
   if (!validLyrics(lyrics)) return null;
 
-  const raw = lyrics.trim();
-  const info = inspectLrc(raw);
+  const raw = lyrics.replace(/[\u200B\uFEFF]/g, "").trim();
+  if (isInstrumentalText(raw)) {
+    return {
+      text: "Instrumental",
+      source,
+      synced: false,
+      syncedLyrics: "",
+      plainLyrics: "Instrumental",
+      instrumental: true,
+      syncLevel: "plain",
+      hasWordSync: false,
+      wordTimings: [],
+      language: metadata.language || null,
+      duration: Number.isFinite(metadata.duration) ? metadata.duration : null,
+      metadata: {
+        lineCount: 1,
+        timedLineCount: 0,
+        timingRatio: 0,
+        provider: source,
+        matchScore: Number.isFinite(metadata.matchScore) ? metadata.matchScore : CONFIG.trustedProviderScore,
+        qualityScore: 0,
+        introOffsetSeconds: 0
+      }
+    };
+  }
+
+  const lrcOffset = extractLrcOffsetSeconds(raw);
+  const preInspect = inspectLrc(raw);
 
   const hasTimestamps = Boolean(
     synced &&
-    info.valid &&
-    info.timedLineCount >= CONFIG.minTimedLines &&
-    info.ratio >= CONFIG.minTimingRatio
+    preInspect.valid &&
+    preInspect.timedLineCount >= CONFIG.minTimedLines &&
+    preInspect.ratio >= CONFIG.minTimingRatio
   );
 
-  // Con tiempos: se quitan solo etiquetas inline <mm:ss.xx>.
-  // Sin tiempos: se quitan todas las etiquetas LRC para no mostrarlas en pantalla.
+  let inlineWords = [];
+  if (hasTimestamps && (!Array.isArray(metadata.wordTimings) || !metadata.wordTimings.length)) {
+    inlineWords = extractInlineWordTimings(raw, lrcOffset);
+  }
+
   const text = hasTimestamps
-    ? raw.replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "")
+    ? shiftAndCleanLrc(raw.replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, ""), lrcOffset)
     : stripLrcTags(raw);
 
   if (!validLyrics(text)) return null;
 
-  return {
+  const info = inspectLrc(text);
+  const words = hasTimestamps
+    ? (Array.isArray(metadata.wordTimings) && metadata.wordTimings.length
+      ? validateWordTimings(
+          lrcOffset
+            ? metadata.wordTimings.map(w => ({
+                ...w,
+                start: Math.max(0, w.start + lrcOffset),
+                end: w.end !== null ? Math.max(0, w.end + lrcOffset) : null
+              }))
+            : metadata.wordTimings
+        )
+      : inlineWords)
+    : [];
+
+  const syncLevel = hasTimestamps
+    ? (words.length && metadata.syncLevel === "plain" ? "word" : (metadata.syncLevel || (words.length ? "word" : "line")))
+    : "plain";
+
+  const calculatedDuration = Number.isFinite(metadata.duration)
+    ? metadata.duration
+    : (info.lastTime ? Math.round(info.lastTime + 5) : null);
+
+  const item = {
     text,
     source,
     synced: hasTimestamps,
     syncedLyrics: hasTimestamps ? text : "",
     plainLyrics: hasTimestamps ? "" : text,
-    syncLevel: hasTimestamps ? (metadata.syncLevel || "line") : "plain",
-    wordTimings: hasTimestamps && Array.isArray(metadata.wordTimings)
-      ? metadata.wordTimings
-      : [],
+    instrumental: false,
+    syncLevel,
+    hasWordSync: words.length > 0,
+    wordTimings: words,
     language: metadata.language || null,
-    duration: Number.isFinite(metadata.duration) ? metadata.duration : null,
+    duration: calculatedDuration,
     metadata: {
       lineCount: info.lineCount,
       timedLineCount: info.timedLineCount,
@@ -581,7 +825,42 @@ function createResult(lyrics, source, synced = false, metadata = {}) {
       provider: source,
       matchScore: Number.isFinite(metadata.matchScore)
         ? metadata.matchScore
-        : CONFIG.trustedProviderScore
+        : CONFIG.trustedProviderScore,
+      qualityScore: 0,
+      introOffsetSeconds: 0
+    }
+  };
+
+  item.metadata.qualityScore = resultQuality(item);
+  return item;
+}
+
+function applyIntroShiftToResult(result, offsetSeconds) {
+  if (!result?.synced || !Number.isFinite(offsetSeconds) || Math.abs(offsetSeconds) < 1) {
+    return result;
+  }
+
+  const shiftedText = shiftAndCleanLrc(result.syncedLyrics || result.text, offsetSeconds);
+  if (!validLyrics(shiftedText)) return result;
+
+  const shiftedWords = Array.isArray(result.wordTimings)
+    ? validateWordTimings(
+        result.wordTimings.map(w => ({
+          ...w,
+          start: Math.max(0, w.start + offsetSeconds),
+          end: w.end !== null ? Math.max(0, w.end + offsetSeconds) : null
+        }))
+      )
+    : [];
+
+  return {
+    ...result,
+    text: shiftedText,
+    syncedLyrics: shiftedText,
+    wordTimings: shiftedWords,
+    metadata: {
+      ...result.metadata,
+      introOffsetSeconds: Number(offsetSeconds.toFixed(2))
     }
   };
 }
@@ -624,7 +903,11 @@ function matchScore(target, candidate) {
 
   const hasArtist = Boolean(target.artist && candidate.artist);
   const artistScore = hasArtist
-    ? similarityScore(normalizeArtist(target.artist), normalizeArtist(candidate.artist), true)
+    ? similarityScore(
+        normalizeArtist(target.artist, true),
+        normalizeArtist(candidate.artist, true),
+        true
+      )
     : 0.45;
 
   let score = titleScore * 68 + artistScore * 27;
@@ -642,10 +925,17 @@ function matchScore(target, candidate) {
     else if (difference > 0.1) score -= 6;
   }
 
-  // Artista distinto: solo se acepta si el título es casi exacto y la duración coincide.
-  if (hasArtist && artistScore < 0.2) {
-    const rescued = titleScore >= 0.95 && difference !== null && difference <= 0.03;
-    if (!rescued) score = Math.min(score, 55);
+  // Versión Live / Remix / Acoustic: bonus si coincide con lo buscado
+  const versionTag = /\b(live|en\s+vivo|remix|acoustic|acustico)\b/i;
+  const targetVer = String(target.title || "").match(versionTag)?.[1]?.toLowerCase();
+  const candVer = String(candidate.title || "").match(versionTag)?.[1]?.toLowerCase();
+  if (targetVer && candVer && targetVer === candVer) score += 4;
+  else if (!targetVer && candVer) score -= 6;
+
+  // Artista distinto: exigir coincidencia real si ambos vienen informados
+  if (hasArtist && artistScore < 0.25) {
+    const rescued = titleScore >= 0.96 && difference !== null && difference <= 0.02;
+    if (!rescued) score = Math.min(score, 52);
   }
 
   return Math.max(0, Math.min(100, Math.round(score)));
@@ -670,8 +960,11 @@ function resultQuality(item) {
 function selectBestResult(results) {
   return results
     .filter(Boolean)
-    .filter(item => validLyrics(item.text))
+    .filter(item => item.instrumental || validLyrics(item.text))
     .sort((a, b) => {
+      if (Boolean(a.instrumental) !== Boolean(b.instrumental)) {
+        return a.instrumental ? 1 : -1;
+      }
       const qualityDifference = resultQuality(b) - resultQuality(a);
       if (qualityDifference) return qualityDifference;
       return (b.metadata?.matchScore || 0) - (a.metadata?.matchScore || 0);
@@ -691,8 +984,9 @@ function isGoodEnough(item) {
 function pickLrclib(target, data) {
   if (!Array.isArray(data)) return null;
 
-  const candidates = data
-    .filter(item => item && typeof item === "object" && !item.instrumental)
+  const validItems = data.filter(item => item && typeof item === "object");
+  const candidates = validItems
+    .filter(item => !item.instrumental)
     .map(item => ({
       item,
       score: matchScore(target, {
@@ -712,7 +1006,19 @@ function pickLrclib(target, data) {
     .sort((a, b) => b.rank - a.rank);
 
   const best = candidates[0];
-  if (!best) return null;
+  if (!best) {
+    const inst = validItems.find(item =>
+      item.instrumental &&
+      matchScore(target, { title: item.trackName, artist: item.artistName, duration: item.duration }) >= CONFIG.minMatchScore
+    );
+    if (inst) {
+      return createResult("Instrumental", "LRCLIB", false, {
+        duration: Number(inst.duration) || null,
+        matchScore: 90
+      });
+    }
+    return null;
+  }
 
   const synced = validLyrics(best.item.syncedLyrics);
   return createResult(
@@ -728,7 +1034,31 @@ function pickLrclib(target, data) {
 }
 
 async function searchLrclib(target, signal) {
+  if (target.title && target.artist && validDuration(target.duration)) {
+    try {
+      const exact = await fetchJson(
+        makeUrl(PROVIDERS.lrclib, "/get", {
+          track_name: target.title,
+          artist_name: target.artist,
+          album_name: target.album || undefined,
+          duration: Math.round(target.duration)
+        }),
+        { signal, timeoutMs: CONFIG.requestTimeoutMs, retries: 0 }
+      );
+      if (exact && !exact.statusCode) {
+        const picked = pickLrclib(target, [exact]);
+        if (picked) return picked;
+      }
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") throw error;
+    }
+  }
+
   const queries = [{ track_name: target.title, artist_name: target.artist }];
+  const mainArtist = primaryArtistOf(target.artist);
+  if (mainArtist && mainArtist !== target.artist) {
+    queries.push({ track_name: target.title, artist_name: mainArtist });
+  }
   if (target.artist) queries.push({ q: `${target.artist} ${target.title}` });
 
   for (const params of queries) {
@@ -749,6 +1079,20 @@ async function searchLrclib(target, signal) {
 function normalizeLevel(value) {
   const level = String(value || "").toLowerCase();
   return KNOWN_LEVELS.has(level) ? level : "line";
+}
+
+function verifyProviderMetadata(target, candidateMeta) {
+  const title = candidateMeta?.title || candidateMeta?.trackName || candidateMeta?.name;
+  const artist = candidateMeta?.artist || candidateMeta?.artistName;
+  const duration = Number(candidateMeta?.duration);
+  if (!title && !artist) return CONFIG.trustedProviderScore;
+
+  const score = matchScore(target, {
+    title: title || target.title,
+    artist: artist || target.artist,
+    duration: validDuration(duration) ? duration : undefined
+  });
+  return score;
 }
 
 async function searchLiriqo(target, videoId, signal) {
@@ -772,9 +1116,10 @@ async function searchLiriqo(target, videoId, signal) {
   const seen = new Set();
 
   for (const item of candidates) {
+    const timedLen = Array.isArray(item.timed) ? item.timed.length : 0;
     const key = [
       item.provider, item.upstreamProvider, item.syncLevel,
-      item.lrc, item.plain, JSON.stringify(item.timed || [])
+      (item.lrc || item.plain || "").slice(0, 80), timedLen
     ].join("|");
 
     if (!seen.has(key)) {
@@ -784,46 +1129,61 @@ async function searchLiriqo(target, videoId, signal) {
   }
 
   const rank = { syllable: 6, word: 5, character: 5, line: 4, plain: 1 };
-
   unique.sort((a, b) =>
     (rank[normalizeLevel(b.syncLevel)] || 0) -
     (rank[normalizeLevel(a.syncLevel)] || 0)
   );
 
   for (const item of unique) {
+    const candidateScore = verifyProviderMetadata(target, {
+      title: item.title || item.trackName || data.title,
+      artist: item.artist || item.artistName || data.artist,
+      duration: item.duration || data.duration
+    });
+    if (candidateScore < CONFIG.minMatchScore) continue;
+
     const level = normalizeLevel(item.syncLevel);
     const wordLevel = WORD_LEVELS.has(level);
     const source = `LiriQo · ${clean(item.upstreamProvider || item.provider || "Proveedor", 60)}`;
+    const itemDuration = validDuration(Number(item.duration || data.duration))
+      ? Number(item.duration || data.duration)
+      : (target.duration || null);
 
-    // 1) Un LRC ya armado por líneas siempre tiene prioridad.
     if (typeof item.lrc === "string" && inspectLrc(item.lrc).timedLineCount > 0) {
       const result = createResult(item.lrc, source, true, {
         syncLevel: level === "plain" ? "line" : level,
         wordTimings: wordLevel ? normalizeWordTimings(item.timed, target.duration) : [],
-        duration: target.duration || null
+        duration: itemDuration,
+        matchScore: candidateScore
       });
       if (result?.synced) return result;
     }
 
-    // 2) `timed` solo se convierte a LRC si son LÍNEAS.
-    //    En nivel palabra/sílaba cada entrada es una palabra: convertirla
-    //    daba una línea por palabra.
     if (!wordLevel && Array.isArray(item.timed)) {
       const lrc = entriesToLrc(item.timed, target.duration);
       const result = createResult(lrc, source, true, {
         syncLevel: "line",
-        duration: target.duration || null
+        duration: itemDuration,
+        matchScore: candidateScore
       });
       if (result?.synced) return result;
     }
   }
 
   for (const item of unique) {
+    const candidateScore = verifyProviderMetadata(target, {
+      title: item.title || item.trackName || data.title,
+      artist: item.artist || item.artistName || data.artist,
+      duration: item.duration || data.duration
+    });
+    if (candidateScore < CONFIG.minMatchScore) continue;
+
     if (validLyrics(item.plain)) {
       return createResult(
         item.plain,
         `LiriQo · ${clean(item.upstreamProvider || item.provider || "Proveedor", 60)}`,
-        false
+        false,
+        { matchScore: candidateScore }
       );
     }
   }
@@ -833,17 +1193,12 @@ async function searchLiriqo(target, videoId, signal) {
 
 function looksLikeWordEntries(lines) {
   if (!Array.isArray(lines) || lines.length < 40) return false;
-
   const sample = lines
     .slice(0, 200)
     .map(line => String(line?.text ?? line?.word ?? "").trim())
     .filter(Boolean);
-
   if (!sample.length) return false;
-
-  const average = sample.reduce((sum, text) => sum + text.split(/\s+/).length, 0) /
-    sample.length;
-
+  const average = sample.reduce((sum, text) => sum + text.split(/\s+/).length, 0) / sample.length;
   return average < 1.3;
 }
 
@@ -856,6 +1211,7 @@ async function searchLrcmux(target, signal) {
     const url = makeUrl(PROVIDERS.lrcmux, "/get", {
       title: target.title,
       artist: target.artist,
+      album: target.album || undefined,
       level,
       format: "json",
       duration: target.duration ? Math.round(target.duration) : undefined
@@ -863,7 +1219,7 @@ async function searchLrcmux(target, signal) {
 
     let data;
     try {
-      data = await fetchJson(url, { signal, timeoutMs: 9_000 });
+      data = await fetchJson(url, { signal, timeoutMs: CONFIG.requestTimeoutMs });
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw error;
       lastError = error;
@@ -871,9 +1227,14 @@ async function searchLrcmux(target, signal) {
     }
 
     if (!data || typeof data !== "object" || !Array.isArray(data.lines)) continue;
-
-    // Si cada "línea" es una palabra suelta, se pide el nivel por línea.
     if (looksLikeWordEntries(data.lines)) continue;
+
+    const candidateScore = verifyProviderMetadata(target, {
+      title: data.meta?.title || data.title,
+      artist: data.meta?.artist || data.artist,
+      duration: data.meta?.duration || data.duration
+    });
+    if (candidateScore < CONFIG.minMatchScore) continue;
 
     const lrc = entriesToLrc(data.lines, target.duration);
     const source = `LRCMux · ${clean(data.meta?.source?.name || "Proveedor", 60)}`;
@@ -883,7 +1244,8 @@ async function searchLrcmux(target, signal) {
       const result = createResult(lrc, source, true, {
         syncLevel: words.length ? "word" : "line",
         wordTimings: words,
-        duration: target.duration || null
+        duration: target.duration || null,
+        matchScore: candidateScore
       });
       if (result?.synced) return result;
     }
@@ -893,7 +1255,7 @@ async function searchLrcmux(target, signal) {
       .filter(Boolean)
       .join("\n");
 
-    const plainResult = createResult(plain, source, false);
+    const plainResult = createResult(plain, source, false, { matchScore: candidateScore });
     if (plainResult) return plainResult;
   }
 
@@ -901,15 +1263,15 @@ async function searchLrcmux(target, signal) {
   return null;
 }
 
-/* Formatos de Better Lyrics: LRC normal, o KRC/QRC "[inicio_ms,duracion]texto<..>". */
-function parseBetterLyrics(raw, providerLabel, target) {
+function parseBetterLyrics(raw, providerLabel, target, score = CONFIG.trustedProviderScore) {
   const lyrics = decodeEntities(raw);
   const source = `Better Lyrics · ${providerLabel}`;
 
   if (inspectLrc(lyrics).timedLineCount >= CONFIG.minTimedLines) {
     const result = createResult(lyrics, source, true, {
       syncLevel: "line",
-      duration: target.duration || null
+      duration: target.duration || null,
+      matchScore: score
     });
     if (result?.synced) return result;
   }
@@ -930,7 +1292,8 @@ function parseBetterLyrics(raw, providerLabel, target) {
     const lrc = entriesToLrc(krcLines, target.duration);
     const result = createResult(lrc, source, true, {
       syncLevel: "line",
-      duration: target.duration || null
+      duration: target.duration || null,
+      matchScore: score
     });
     if (result?.synced) return result;
   }
@@ -939,43 +1302,47 @@ function parseBetterLyrics(raw, providerLabel, target) {
     .replace(/<[^>]*>/g, "")
     .replace(/\(\d+,\d+(?:,\d+)?\)|\[\d+,\d+\]/g, "");
 
-  return createResult(plain, source, false);
+  return createResult(plain, source, false, { matchScore: score });
 }
 
 async function searchBetterLyrics(target, signal) {
-  let fallbackPlain = null;
+  const artist = cleanArtistQuery(target.artist);
+  if (!artist || !target.title) return null;
 
-  for (const provider of ["kugou", "qq"]) {
+  const queries = ["kugou", "qq"].map(async provider => {
     throwIfAborted(signal);
-
     const url = makeUrl(PROVIDERS.better, `/${provider}/getLyrics`, {
       s: target.title,
-      a: target.artist,
-      al: "",
+      a: artist,
+      al: target.album || "",
       d: Math.round(target.duration || 0)
     });
 
-    let data;
     try {
-      data = await fetchJson(url, { signal, timeoutMs: 7_000, retries: 0 });
+      const data = await fetchJson(url, { signal, timeoutMs: 4_800, retries: 0 });
+      if (!validLyrics(data?.lyrics)) return null;
+
+      const candidateScore = verifyProviderMetadata(target, {
+        title: data?.title || data?.song,
+        artist: data?.artist || data?.singer,
+        duration: data?.duration
+      });
+      if (candidateScore < CONFIG.minMatchScore) return null;
+
+      return parseBetterLyrics(
+        data.lyrics,
+        provider === "qq" ? "QQ Music" : "KuGou",
+        target,
+        Math.min(candidateScore, 67) // Sin duración verificada no dispara corte temprano antes que LRCLIB
+      );
     } catch (error) {
       if (signal?.aborted) throw error;
-      continue;
+      return null;
     }
+  });
 
-    if (!validLyrics(data?.lyrics)) continue;
-
-    const result = parseBetterLyrics(
-      data.lyrics,
-      provider === "qq" ? "QQ Music" : "KuGou",
-      target
-    );
-
-    if (result?.synced) return result;
-    if (result && !fallbackPlain) fallbackPlain = result;
-  }
-
-  return fallbackPlain;
+  const results = (await Promise.all(queries)).filter(Boolean);
+  return selectBestResult(results);
 }
 
 function cleanPlainOvh(text) {
@@ -987,22 +1354,25 @@ function cleanPlainOvh(text) {
 }
 
 async function searchLyricsOvh(target, signal) {
-  if (!target.title || !target.artist) return null;
+  const artist = primaryArtistOf(target.artist);
+  if (!target.title || !artist) return null;
 
-  const url = `${PROVIDERS.lyricsOvh}/${encodeURIComponent(target.artist)}/${encodeURIComponent(target.title)}`;
+  const url = `${PROVIDERS.lyricsOvh}/${encodeURIComponent(artist)}/${encodeURIComponent(target.title)}`;
   const data = await fetchJson(url, { signal, timeoutMs: CONFIG.requestTimeoutMs });
 
-  return createResult(cleanPlainOvh(data?.lyrics), "Lyrics.ovh", false);
+  return createResult(cleanPlainOvh(data?.lyrics), "Lyrics.ovh", false, {
+    matchScore: 66
+  });
 }
 
-/* ---------- YouTube ---------- */
+/* ---------- YouTube y detección de intro ---------- */
 
-function extractArrayAfter(html, marker) {
+function extractArrayEndAfter(html, marker) {
   const markerIndex = html.indexOf(marker);
-  if (markerIndex < 0) return null;
+  if (markerIndex < 0) return -1;
 
   const start = html.indexOf("[", markerIndex);
-  if (start < 0) return null;
+  if (start < 0) return -1;
 
   let depth = 0;
   let inString = false;
@@ -1022,21 +1392,38 @@ function extractArrayAfter(html, marker) {
     else if (char === "[") depth++;
     else if (char === "]") {
       depth--;
-      if (depth === 0) return html.slice(start, index + 1);
+      if (depth === 0) return index;
     }
   }
 
-  return null;
+  return -1;
 }
 
-function extractYoutubeCaptionLines(xml, duration = 0) {
+function extractArrayAfter(html, marker) {
+  const markerIndex = html.indexOf(marker);
+  if (markerIndex < 0) return null;
+  const start = html.indexOf("[", markerIndex);
+  if (start < 0) return null;
+  const end = extractArrayEndAfter(html, marker);
+  return end > start ? html.slice(start, end + 1) : null;
+}
+
+function isNonVocalCaption(text) {
+  const t = String(text ?? "").trim();
+  if (!t) return true;
+  if (/^[\[(]?\s*(?:m[uú]sica|music|intro|outro|aplausos|applause|risas|laughter|♪+)\s*[\])]?$/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function extractYoutubeCaptionLines(xml, duration = 0, filterNonVocal = false) {
   if (typeof xml !== "string" || xml.length > CONFIG.maxLyricsLength * 2) return [];
 
   const entries = [];
   const stripTags = value =>
     decodeEntities(value.replace(/<[^>]+>/g, "").replace(/\s+/g, " ")).trim();
 
-  // Formato clásico: <text start="1.2" dur="3">...</text> (segundos)
   const legacy = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
   let match;
 
@@ -1048,12 +1435,12 @@ function extractYoutubeCaptionLines(xml, duration = 0) {
     const text = stripTags(match[2]);
 
     if (!Number.isFinite(start) || start < 0 || !text || text.length > 1_000) continue;
+    if (filterNonVocal && isNonVocalCaption(text)) continue;
     if (duration > 0 && start > duration * 1.25 + 30) continue;
 
     entries.push({ time: start, text });
   }
 
-  // Formato srv3: <p t="1200" d="3000">...</p> (milisegundos)
   if (!entries.length) {
     const modern = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
 
@@ -1065,6 +1452,7 @@ function extractYoutubeCaptionLines(xml, duration = 0) {
       const text = stripTags(match[2]);
 
       if (!Number.isFinite(start) || start < 0 || !text || text.length > 1_000) continue;
+      if (filterNonVocal && isNonVocalCaption(text)) continue;
       if (duration > 0 && start > duration * 1.25 + 30) continue;
 
       entries.push({ time: start, text });
@@ -1078,7 +1466,7 @@ function extractYoutubeCaptionLines(xml, duration = 0) {
   );
 }
 
-async function searchYoutube(videoId, target, signal) {
+async function fetchYoutubeCaptions(videoId, { allowAsr = false, preferredLang = "" }, signal) {
   if (!validVideoId(videoId)) return null;
 
   const watchUrl = `${PROVIDERS.youtube}/watch?v=${encodeURIComponent(videoId)}`;
@@ -1087,6 +1475,7 @@ async function searchYoutube(videoId, target, signal) {
     timeoutMs: CONFIG.youtubeTimeoutMs,
     retries: 0,
     maxBytes: CONFIG.youtubeMaxBytes,
+    stopMarker: '"captionTracks":',
     headers: {
       "Accept-Language": "es,en;q=0.8",
       Cookie: "SOCS=CAI"
@@ -1105,19 +1494,21 @@ async function searchYoutube(videoId, target, signal) {
 
   if (!Array.isArray(tracks) || !tracks.length) return null;
 
-  // Los subtítulos automáticos (asr) no son letras: se descartan.
   const manual = tracks.filter(track => track && track.kind !== "asr");
-  if (!manual.length) return null;
+  const pool = manual.length ? manual : (allowAsr ? tracks.filter(Boolean) : []);
+  if (!pool.length) return null;
 
-  const preferred = manual.find(track => /^es(-|$)/i.test(track.languageCode || "")) ||
-    manual.find(track => /^en(-|$)/i.test(track.languageCode || "")) ||
-    manual[0];
+  const langPrefix = preferredLang ? new RegExp(`^${preferredLang}(-|$)`, "i") : null;
+  const preferred =
+    (langPrefix && pool.find(t => langPrefix.test(t.languageCode || ""))) ||
+    pool.find(t => /^es(-|$)/i.test(t.languageCode || "")) ||
+    pool.find(t => /^en(-|$)/i.test(t.languageCode || "")) ||
+    pool[0];
 
   if (!preferred?.baseUrl) return null;
 
   const captionUrl = new URL(preferred.baseUrl);
-  if (captionUrl.protocol !== "https:" ||
-      !/(^|\.)youtube\.com$/i.test(captionUrl.hostname)) {
+  if (captionUrl.protocol !== "https:" || !/(^|\.)youtube\.com$/i.test(captionUrl.hostname)) {
     return null;
   }
 
@@ -1127,24 +1518,90 @@ async function searchYoutube(videoId, target, signal) {
     retries: 0
   });
 
-  const entries = extractYoutubeCaptionLines(xml, target.duration);
+  return {
+    xml,
+    language: clean(preferred.languageCode || "", 12) || null,
+    isAsr: preferred.kind === "asr"
+  };
+}
+
+async function searchYoutube(videoId, target, signal, preferredLang = "") {
+  const fetched = await fetchYoutubeCaptions(videoId, { allowAsr: false, preferredLang }, signal);
+  if (!fetched) return null;
+
+  const entries = extractYoutubeCaptionLines(fetched.xml, target.duration, true);
   const lrc = entriesToLrc(entries, target.duration);
 
   return createResult(lrc, "YouTube Subtitles", true, {
     syncLevel: "line",
-    language: clean(preferred.languageCode || "", 12) || null,
+    language: fetched.language,
     duration: target.duration || null
   });
 }
 
+async function detectAndApplyYoutubeIntro(result, videoId, ytDuration, signal) {
+  if (!result?.synced || !validVideoId(videoId)) return result;
+
+  const lrcInfo = inspectLrc(result.syncedLyrics || result.text);
+  if (lrcInfo.firstTime === null) return result;
+
+  const lrcDuration = Number(result.duration);
+  const durationDiff = validDuration(ytDuration) && validDuration(lrcDuration)
+    ? ytDuration - lrcDuration
+    : 0;
+
+  // Solo consultamos YouTube si la duración sugiere intro (>= 3s más larga)
+  if (durationDiff < 3) return result;
+
+  try {
+    const fetched = await fetchYoutubeCaptions(videoId, { allowAsr: true }, signal);
+    if (!fetched) return result;
+
+    const entries = extractYoutubeCaptionLines(fetched.xml, ytDuration, true);
+    if (!entries.length) return result;
+
+    const firstYtTime = entries[0].time;
+    const offset = firstYtTime - lrcInfo.firstTime;
+
+    if (offset < CONFIG.minIntroDiffSec || offset > CONFIG.maxIntroDiffSec) {
+      return result;
+    }
+
+    const ytFirstSample = entries.slice(0, 3).map(e => e.text).join(" ");
+    const textSim = similarityScore(
+      normalizeText(lrcInfo.firstLinesText),
+      normalizeText(ytFirstSample),
+      true
+    );
+
+    const matchesDurationGap = Math.abs(offset - durationDiff) <= Math.max(6, durationDiff * 0.45);
+    if (textSim >= 0.25 || matchesDurationGap) {
+      return applyIntroShiftToResult(result, offset);
+    }
+  } catch {}
+
+  return result;
+}
+
 /* ---------- Caché ---------- */
 
-function makeCacheKey(target, videoId) {
+function purgeExpiredCache() {
+  const now = Date.now();
+  for (const [key, entry] of memoryCache.entries()) {
+    const ttl = entry.isNegative ? CONFIG.negativeCacheTtlMs : CONFIG.cacheTtlMs;
+    if (now - entry.timestamp > ttl) memoryCache.delete(key);
+  }
+}
+
+function makeCacheKey(target, videoId, lang = "") {
+  const hasMetadata = Boolean(target.title && target.artist);
   return [
     normalizeText(target.artist),
     normalizeText(target.title),
-    videoId || "",
-    target.duration ? Math.round(target.duration / 5) * 5 : 0
+    normalizeText(target.album || ""),
+    hasMetadata ? "" : (videoId || ""),
+    target.duration ? Math.round(target.duration / 5) * 5 : 0,
+    lang
   ].join("|");
 }
 
@@ -1152,19 +1609,21 @@ function getCache(key) {
   const entry = memoryCache.get(key);
   if (!entry) return null;
 
-  if (Date.now() - entry.timestamp > CONFIG.cacheTtlMs) {
+  const ttl = entry.isNegative ? CONFIG.negativeCacheTtlMs : CONFIG.cacheTtlMs;
+  if (Date.now() - entry.timestamp > ttl) {
     memoryCache.delete(key);
     return null;
   }
 
   memoryCache.delete(key);
   memoryCache.set(key, entry);
-  return entry.value;
+  return entry;
 }
 
-function setCache(key, value) {
+function setCache(key, value, isNegative = false) {
+  if (memoryCache.size > CONFIG.cacheMaxEntries) purgeExpiredCache();
   memoryCache.delete(key);
-  memoryCache.set(key, { timestamp: Date.now(), value });
+  memoryCache.set(key, { timestamp: Date.now(), value, isNegative });
 
   while (memoryCache.size > CONFIG.cacheMaxEntries) {
     memoryCache.delete(memoryCache.keys().next().value);
@@ -1174,11 +1633,17 @@ function setCache(key, value) {
 /* ---------- Ejecución de proveedores ---------- */
 
 async function runProvider(name, callback, diagnostics, signal) {
+  if (isBreakerOpen(name)) {
+    diagnostics[name] = { success: false, durationMs: 0, status: "circuit_open" };
+    return null;
+  }
+
   const startedAt = Date.now();
 
   try {
     throwIfAborted(signal);
     const value = await callback(signal);
+    recordBreakerSuccess(name);
 
     diagnostics[name] = {
       success: Boolean(value),
@@ -1198,6 +1663,7 @@ async function runProvider(name, callback, diagnostics, signal) {
     }
 
     if (error?.status === 404) {
+      recordBreakerSuccess(name);
       diagnostics[name] = {
         success: false,
         durationMs: Date.now() - startedAt,
@@ -1205,6 +1671,9 @@ async function runProvider(name, callback, diagnostics, signal) {
       };
       return null;
     }
+
+    const transient = error?.status === 504 || error?.status >= 500 || error?.name === "TypeError";
+    recordBreakerFailure(name, transient);
 
     diagnostics[name] = {
       success: false,
@@ -1217,9 +1686,6 @@ async function runProvider(name, callback, diagnostics, signal) {
   }
 }
 
-/* Lanza todos los proveedores en paralelo y termina en cuanto uno devuelve
- * un resultado suficientemente bueno (cancelando el resto), o cuando todos
- * acaban. Nunca descarta lo ya encontrado si se agota el tiempo. */
 async function runRound(tasks, signal, diagnostics) {
   const results = [];
   if (!tasks.length) return results;
@@ -1256,33 +1722,60 @@ function getQueryValue(query, key) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function setCors(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+function setSecurityAndCors(req, res) {
+  const origin = req.headers?.origin;
+  const isVercelPreview = typeof origin === "string" && /^https:\/\/shunel-[a-z0-9-]+\.vercel\.app$/i.test(origin);
+
+  if (origin && (ALLOWED_ORIGINS.has(origin) || isVercelPreview)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin, Accept-Encoding");
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Vary", "Accept-Encoding");
+  }
+
+  res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("X-Content-Type-Options", "nosniff");
 }
 
 function sendJson(res, status, payload) {
-  // Los errores nunca deben quedar cacheados en el CDN.
   if (status >= 400) res.setHeader("Cache-Control", "no-store");
   res.status(status).json(payload);
 }
 
 export default async function handler(req, res) {
-  setCors(res);
+  setSecurityAndCors(req, res);
 
   if (req.method === "OPTIONS") {
-    res.setHeader("Allow", "GET, OPTIONS");
+    res.setHeader("Allow", "GET, HEAD, OPTIONS");
     return res.status(204).end();
   }
 
+  if (req.method === "HEAD") {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).end();
+  }
+
   if (req.method !== "GET") {
-    res.setHeader("Allow", "GET, OPTIONS");
-    return sendJson(res, 405, { error: "Método no permitido." });
+    res.setHeader("Allow", "GET, HEAD, OPTIONS");
+    return sendJson(res, 405, { error: "Método no permitido.", code: "METHOD_NOT_ALLOWED" });
+  }
+
+  if (req.url && req.url.length > 2_048) {
+    return sendJson(res, 400, { error: "URL demasiado larga.", code: "URL_TOO_LONG" });
+  }
+
+  if (getQueryValue(req.query, "health") === "1") {
+    res.setHeader("Cache-Control", "no-store");
+    return sendJson(res, 200, { ok: true, service: "shunel-lyrics", cacheSize: memoryCache.size });
   }
 
   let title = clean(getQueryValue(req.query, "title"), CONFIG.maxTitleLength);
-  let artist = clean(getQueryValue(req.query, "artist"), CONFIG.maxArtistLength);
+  let artist = cleanArtistQuery(getQueryValue(req.query, "artist"));
+  const album = clean(getQueryValue(req.query, "album"), CONFIG.maxAlbumLength);
+  const lang = clean(getQueryValue(req.query, "lang"), 12).toLowerCase();
+  const refresh = getQueryValue(req.query, "refresh") === "1";
   const requestedVideoId = clean(getQueryValue(req.query, "videoId"), CONFIG.maxVideoIdLength);
   const videoId = validVideoId(requestedVideoId) ? requestedVideoId : "";
   const requestedDuration = Number(getQueryValue(req.query, "duration"));
@@ -1290,37 +1783,61 @@ export default async function handler(req, res) {
 
   if (!title && !videoId) {
     return sendJson(res, 400, {
-      error: "Se necesita el título o un videoId válido."
+      error: "Se necesita el título o un videoId válido.",
+      code: "NO_INPUT"
     });
   }
 
-  // Títulos de YouTube tipo "Artista - Canción" cuando no llega el artista.
+  // Títulos tipo "Artista - Canción" sin sobrescribir si la segunda parte es solo sufijo
+  let invertedTarget = null;
   if (title && !artist) {
     const parts = title.split(/\s+[-–—]\s+/);
-    if (parts.length >= 2 && parts[0] && parts.slice(1).join(" - ")) {
-      artist = clean(parts[0], CONFIG.maxArtistLength);
-      title = clean(parts.slice(1).join(" - "), CONFIG.maxTitleLength);
+    if (parts.length >= 2 && parts[0]) {
+      const rightSide = parts.slice(1).join(" - ");
+      if (normalizeText(rightSide)) {
+        artist = cleanArtistQuery(parts[0]);
+        title = clean(rightSide, CONFIG.maxTitleLength);
+        invertedTarget = {
+          title: clean(parts[0], CONFIG.maxTitleLength),
+          artist: cleanArtistQuery(rightSide),
+          album,
+          duration
+        };
+      }
     }
   }
 
-  const target = { title, artist, duration };
-  const cacheKey = makeCacheKey(target, videoId);
-  const cached = getCache(cacheKey);
+  const target = { title, artist, album, duration };
+  const cacheKey = makeCacheKey(target, videoId, lang);
 
-  if (cached) {
-    res.setHeader("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400");
-    res.setHeader("X-Shunel-Lyrics-Cache", "HIT");
-    return sendJson(res, 200, { ...cached, cache: "hit" });
+  if (!refresh) {
+    const cachedEntry = getCache(cacheKey);
+    if (cachedEntry) {
+      if (cachedEntry.isNegative) {
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Shunel-Lyrics-Cache", "HIT-NEGATIVE");
+        return sendJson(res, 404, {
+          ...cachedEntry.value,
+          cache: "hit",
+          diagnostics: { cache: "hit", totalDurationMs: 0 }
+        });
+      }
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+      res.setHeader("X-Shunel-Lyrics-Cache", "HIT");
+      res.setHeader("X-Shunel-Lyrics-Source", cachedEntry.value.source || "cache");
+      return sendJson(res, 200, {
+        ...cachedEntry.value,
+        cache: "hit",
+        diagnostics: { cache: "hit", originalSource: cachedEntry.value.source, totalDurationMs: 0 }
+      });
+    }
   }
 
   const startedAt = Date.now();
   const diagnostics = {};
   const clientController = new AbortController();
   const totalController = new AbortController();
-  const totalTimer = setTimeout(
-    () => totalController.abort(),
-    CONFIG.totalTimeoutMs
-  );
+  const totalTimer = setTimeout(() => totalController.abort(), CONFIG.totalTimeoutMs);
 
   const onRequestAborted = () => clientController.abort();
   const onResponseClose = () => {
@@ -1334,70 +1851,101 @@ export default async function handler(req, res) {
   const signal = combined.signal;
 
   const plan = (tasks, name, enabled, callback) => {
-    if (enabled) {
-      tasks.push([name, callback]);
-    } else {
-      diagnostics[name] = { success: false, durationMs: 0, status: "skipped" };
-    }
+    if (enabled) tasks.push([name, callback]);
+    else diagnostics[name] = { success: false, durationMs: 0, status: "skipped" };
   };
 
-  const respondOk = (result) => {
-    // Si se agotó el tiempo total, el resultado puede ser parcial: no se cachea.
-    const partial = totalController.signal.aborted;
-
-    if (partial) {
-      res.setHeader("Cache-Control", "no-store");
-    } else {
-      res.setHeader("Cache-Control", "public, s-maxage=3600, stale-while-revalidate=86400");
-      setCache(cacheKey, result);
-    }
-
-    res.setHeader("X-Shunel-Lyrics-Cache", "MISS");
-
-    return sendJson(res, 200, {
-      ...result,
-      diagnostics: {
-        providers: diagnostics,
-        totalDurationMs: Date.now() - startedAt
-      }
-    });
-  };
-
-  try {
+  const resolvePipeline = async () => {
     const firstTasks = [];
     plan(firstTasks, "LRCLIB", Boolean(title), s => searchLrclib(target, s));
     plan(firstTasks, "LiriQo", Boolean(title || videoId), s => searchLiriqo(target, videoId, s));
     plan(firstTasks, "LRCMux", Boolean(title && artist), s => searchLrcmux(target, s));
     plan(firstTasks, "Better Lyrics", Boolean(title && artist), s => searchBetterLyrics(target, s));
-
-    const firstRound = await runRound(firstTasks, signal, diagnostics);
-
-    if (clientController.signal.aborted) return;
-
-    let best = selectBestResult(firstRound);
-    if (best && isGoodEnough(best)) return respondOk(best);
-
-    let secondRound = [];
-
-    if (!totalController.signal.aborted) {
-      const secondTasks = [];
-      plan(secondTasks, "Lyrics.ovh", Boolean(title && artist), s => searchLyricsOvh(target, s));
-      plan(secondTasks, "YouTube", Boolean(videoId), s => searchYoutube(videoId, target, s));
-
-      secondRound = await runRound(secondTasks, signal, diagnostics);
-
-      if (clientController.signal.aborted) return;
+    if (!title && videoId) {
+      plan(firstTasks, "YouTube", true, s => searchYoutube(videoId, target, s, lang));
     }
 
-    best = selectBestResult([...firstRound, ...secondRound]);
-    if (best) return respondOk(best);
+    const firstRound = await runRound(firstTasks, signal, diagnostics);
+    if (clientController.signal.aborted) return { aborted: true };
 
-    if (totalController.signal.aborted) {
-      return sendJson(res, 504, {
-        error: "La búsqueda de letras superó el tiempo máximo.",
+    let best = selectBestResult(firstRound);
+
+    if ((!best || !isGoodEnough(best)) && !totalController.signal.aborted) {
+      const secondTasks = [];
+      plan(secondTasks, "Lyrics.ovh", Boolean(title && artist), s => searchLyricsOvh(target, s));
+      if (title && videoId) {
+        plan(secondTasks, "YouTube", true, s => searchYoutube(videoId, target, s, lang));
+      }
+      if (invertedTarget && !best) {
+        plan(secondTasks, "LRCLIB-Inverted", true, s => searchLrclib(invertedTarget, s));
+      }
+
+      const secondRound = await runRound(secondTasks, signal, diagnostics);
+      if (clientController.signal.aborted) return { aborted: true };
+      best = selectBestResult([...firstRound, ...secondRound]);
+    }
+
+    if (best && !totalController.signal.aborted && videoId && !best.source.startsWith("YouTube")) {
+      best = await detectAndApplyYoutubeIntro(best, videoId, duration, signal);
+    }
+
+    return { best, partial: totalController.signal.aborted };
+  };
+
+  try {
+    let promise = !refresh ? inFlightRequests.get(cacheKey) : null;
+    if (!promise) {
+      promise = resolvePipeline();
+      if (!refresh) inFlightRequests.set(cacheKey, promise);
+    }
+
+    const outcome = await promise;
+    if (inFlightRequests.get(cacheKey) === promise) inFlightRequests.delete(cacheKey);
+    if (outcome?.aborted || clientController.signal.aborted) return;
+
+    const totalMs = Date.now() - startedAt;
+    res.setHeader("Server-Timing", `lyrics;dur=${totalMs}`);
+
+    if (outcome?.best) {
+      const result = outcome.best;
+      if (outcome.partial) {
+        res.setHeader("Cache-Control", "no-store");
+      } else {
+        res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
+        const finalKey = result.metadata?.introOffsetSeconds
+          ? `${cacheKey}|${videoId}`
+          : cacheKey;
+        setCache(finalKey, result, false);
+      }
+
+      res.setHeader("X-Shunel-Lyrics-Cache", "MISS");
+      res.setHeader("X-Shunel-Lyrics-Source", result.source || "unknown");
+
+      console.info(JSON.stringify({
+        event: "lyrics_found",
+        source: result.source,
+        syncLevel: result.syncLevel,
+        matchScore: result.metadata?.matchScore,
+        introOffsetSeconds: result.metadata?.introOffsetSeconds || 0,
+        totalDurationMs: totalMs
+      }));
+
+      return sendJson(res, 200, {
+        ...result,
         diagnostics: {
           providers: diagnostics,
-          totalDurationMs: Date.now() - startedAt
+          totalDurationMs: totalMs
+        }
+      });
+    }
+
+    if (outcome?.partial) {
+      return sendJson(res, 504, {
+        error: "La búsqueda de letras superó el tiempo máximo.",
+        code: "ALL_TIMEOUT",
+        diagnostics: {
+          providers: diagnostics,
+          totalDurationMs: totalMs
         }
       });
     }
@@ -1406,20 +1954,27 @@ export default async function handler(req, res) {
       ["error", "timeout"].includes(diagnostics[name]?.status)
     );
 
-    return sendJson(res, 404, {
+    const notFoundPayload = {
       error: "No encontramos una letra disponible.",
+      code: "NOT_FOUND",
       providersChecked: PROVIDER_NAMES,
-      failedProviders,
+      failedProviders
+    };
+
+    setCache(cacheKey, notFoundPayload, true);
+
+    return sendJson(res, 404, {
+      ...notFoundPayload,
       diagnostics: {
         providers: diagnostics,
-        totalDurationMs: Date.now() - startedAt
+        totalDurationMs: totalMs
       }
     });
   } catch (error) {
     if (signal.aborted && clientController.signal.aborted) return;
 
     console.error("[Shunel Lyrics API]", clean(error?.message || error, 240));
-    return sendJson(res, 500, { error: "Error interno buscando letras." });
+    return sendJson(res, 500, { error: "Error interno buscando letras.", code: "INTERNAL_ERROR" });
   } finally {
     clearTimeout(totalTimer);
     combined.cleanup();

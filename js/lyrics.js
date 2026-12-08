@@ -1,10 +1,10 @@
 /* =========================================================
-   SHUNEL — LYRICS ENGINE 3.1
-   Multi-source integration
+   SHUNEL — LYRICS ENGINE 3.2
+   Multi-source integration (/api/lyrics)
    Universal LRC / Enhanced LRC parser
-   Word synchronization (etiquetas <mm:ss> o wordTimings del backend)
-   Smart cache / Retry / Abort
-   Binary search / Smart scrolling
+   Word synchronization (<mm:ss> o wordTimings del backend)
+   Smart cache / Prefetch / User offset / Retry / Abort
+   Binary search / Smart scrolling / Keyboard & A11y
    Safari & iOS compatible
 ========================================================= */
 
@@ -12,13 +12,14 @@ const CONFIG = Object.freeze({
   API_URL: "/api/lyrics",
 
   CACHE_PREFIX: "shunel_lyrics_v4_",
-  LEGACY_CACHE_PREFIXES: ["shun&& el_lyrics_v3_", "shunel_lyrics_v3_"],
+  OFFSET_PREFIX: "shunel_lyrics_offset_v1_",
+  LEGACY_CACHE_PREFIXES: ["shunel_lyrics_v3_", "shunel_lyrics_v2_"],
   CACHE_TTL: 7 * 24 * 60 * 60 * 1000,
   CACHE_TTL_PLAIN: 60 * 60 * 1000,
   CACHE_MAX_ITEMS: 60,
 
-  // El backend puede tardar hasta 18 s: el cliente debe esperar más que eso.
-  REQUEST_TIMEOUT: 20000,
+  // El backend responde en <= 8.8 s: el cliente espera 12 s.
+  REQUEST_TIMEOUT: 12000,
   MAX_RETRIES: 1,
 
   SCROLL_RESUME_DELAY: 4000,
@@ -41,6 +42,7 @@ let activeWordIndex = -1;
 let currentAbortController = null;
 let currentRequestId = 0;
 let currentTrackKey = "";
+let currentUserOffset = 0;
 
 let currentMetadata = {};
 let currentLyricsData = null;
@@ -55,6 +57,7 @@ let lyricsContainer = null;
 let scrollListenersBound = false;
 
 const lyricsCache = new Map();
+const prefetchInFlight = new Map();
 
 const WORD_TIME_TAG =
   /<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>/g;
@@ -92,7 +95,7 @@ function escapeHTML(value) {
 function normalizeText(value) {
   return String(value ?? "")
     .normalize("NFKC")
-    .replace(/[​-‍﻿]/g, "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -101,7 +104,7 @@ function normalizeSearchText(value) {
   return normalizeText(value)
     .toLocaleLowerCase()
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -140,7 +143,7 @@ const VERSION_LIKE =
 function cleanTrackTitle(title) {
   const original = normalizeText(title);
 
-  let value = original
+  const value = original
     .replace(NOISE_IN_BRACKETS, "")
     .replace(FEAT_IN_BRACKETS, "")
     .replace(/\s*\|.*$/, "")
@@ -161,8 +164,6 @@ function cleanArtistName(artist) {
     .trim();
 }
 
-/* Los títulos de YouTube suelen ser "Artista - Canción" y el artista
-   suele ser el canal ("BadBunnyVEVO"). Se separa el título aquí. */
 export function getTrackIdentity(track) {
   const rawArtist = normalizeText(
     track?.artist ||
@@ -182,10 +183,8 @@ export function getTrackIdentity(track) {
     const rest = parts.slice(1).join(" - ").trim();
 
     if (head && rest) {
-      const normalizedHead =
-        normalizeSearchText(head).replace(/\s/g, "");
-      const normalizedArtist =
-        normalizeSearchText(artist).replace(/\s/g, "");
+      const normalizedHead = normalizeSearchText(head).replace(/\s/g, "");
+      const normalizedArtist = normalizeSearchText(artist).replace(/\s/g, "");
 
       const related = Boolean(
         normalizedArtist &&
@@ -253,7 +252,6 @@ export function getTrackDuration(track) {
 
   if (!raw) return 0;
 
-  // Ninguna canción dura más de 2 h: por encima de eso son milisegundos.
   return raw > 7200 ? raw / 1000 : raw;
 }
 
@@ -272,12 +270,12 @@ function getTrackVideoId(track) {
 
 function getCacheKey(track) {
   const { title, artist } = getTrackIdentity(track);
+  const videoId = getTrackVideoId(track);
   const duration = getTrackDuration(track);
-
-  // La duración separa versiones (estudio / en vivo / cover).
   const bucket = duration ? Math.round(duration / 5) * 5 : 0;
 
   return [
+    videoId || "",
     normalizeSearchText(artist),
     normalizeSearchText(title),
     bucket
@@ -298,7 +296,6 @@ function getLyricsSubtitle() {
 
 function setLyricsStatus(message, className = "muted") {
   const container = getLyricsContainer();
-
   if (!container) return;
 
   container.innerHTML =
@@ -316,24 +313,64 @@ function isReducedMotion() {
 }
 
 /* =========================================================
+   OFFSET DE USUARIO (ajuste fino por canción)
+========================================================= */
+
+function readUserOffset(key) {
+  if (!key) return 0;
+  try {
+    const raw = Number(localStorage.getItem(CONFIG.OFFSET_PREFIX + key));
+    return Number.isFinite(raw) && Math.abs(raw) <= 120 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getLyricsOffset() {
+  return currentUserOffset;
+}
+
+export function setLyricsOffset(seconds) {
+  const val = clamp(Number(seconds) || 0, -120, 120);
+  currentUserOffset = Number(val.toFixed(2));
+  if (currentTrackKey) {
+    try {
+      if (currentUserOffset === 0) {
+        localStorage.removeItem(CONFIG.OFFSET_PREFIX + currentTrackKey);
+      } else {
+        localStorage.setItem(CONFIG.OFFSET_PREFIX + currentTrackKey, String(currentUserOffset));
+      }
+    } catch {}
+  }
+  const container = getLyricsContainer();
+  if (container) container.dataset.lyricsUserOffset = String(currentUserOffset);
+  if (lastSyncTime >= 0) {
+    const syncAt = lastSyncTime;
+    lastSyncTime = -1;
+    syncLyricsProgress(syncAt);
+  }
+  return currentUserOffset;
+}
+
+/* =========================================================
    CACHÉ EN MEMORIA Y LOCALSTORAGE
 ========================================================= */
 
 function ttlFor(data) {
-  return data?.syncedLyrics
+  return data?.syncedLyrics || data?.instrumental
     ? CONFIG.CACHE_TTL
     : CONFIG.CACHE_TTL_PLAIN;
 }
 
-/* Solo se guarda lo imprescindible: sin diagnostics ni wordTimings
-   (las palabras ya van incrustadas en el LRC mejorado). */
 function toCacheable(data) {
   return {
     syncedLyrics: data.syncedLyrics || "",
     plainLyrics: data.plainLyrics || "",
+    instrumental: Boolean(data.instrumental),
     source: data.source || "Desconocida",
     language: data.language || null,
-    syncLevel: data.syncLevel || null
+    syncLevel: data.syncLevel || null,
+    introOffsetSeconds: Number(data.introOffsetSeconds || data.metadata?.introOffsetSeconds || 0)
   };
 }
 
@@ -343,43 +380,24 @@ function purgeLegacyCache() {
 
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-
-      if (
-        key &&
-        CONFIG.LEGACY_CACHE_PREFIXES.some(prefix =>
-          key.startsWith(prefix)
-        )
-      ) {
+      if (key && CONFIG.LEGACY_CACHE_PREFIXES.some(prefix => key.startsWith(prefix))) {
         stale.push(key);
       }
     }
 
     stale.forEach(key => localStorage.removeItem(key));
-  } catch {
-    // Almacenamiento no disponible.
-  }
+  } catch {}
 }
 
 function readPersistentCache(key) {
   try {
-    const raw = localStorage.getItem(
-      CONFIG.CACHE_PREFIX + key
-    );
-
+    const raw = localStorage.getItem(CONFIG.CACHE_PREFIX + key);
     if (!raw) return null;
 
     const entry = JSON.parse(raw);
 
-    if (
-      !entry ||
-      !entry.expires ||
-      Date.now() > entry.expires ||
-      !entry.data
-    ) {
-      localStorage.removeItem(
-        CONFIG.CACHE_PREFIX + key
-      );
-
+    if (!entry || !entry.expires || Date.now() > entry.expires || !entry.data) {
+      localStorage.removeItem(CONFIG.CACHE_PREFIX + key);
       return null;
     }
 
@@ -389,69 +407,65 @@ function readPersistentCache(key) {
   }
 }
 
-function writePersistentCache(key, data) {
+function evictOldestPersistent(count = 10) {
   try {
-    const now = Date.now();
+    const entries = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(CONFIG.CACHE_PREFIX)) continue;
+      let timestamp = 0;
+      try { timestamp = JSON.parse(localStorage.getItem(key))?.timestamp || 0; } catch {}
+      entries.push({ key, timestamp });
+    }
+    entries.sort((a, b) => a.timestamp - b.timestamp);
+    entries.slice(0, count).forEach(item => localStorage.removeItem(item.key));
+  } catch {}
+}
 
-    localStorage.setItem(
-      CONFIG.CACHE_PREFIX + key,
-      JSON.stringify({
-        timestamp: now,
-        expires: now + ttlFor(data),
-        data
-      })
-    );
+function writePersistentCache(key, data) {
+  const payload = JSON.stringify({
+    timestamp: Date.now(),
+    expires: Date.now() + ttlFor(data),
+    data
+  });
 
+  try {
+    localStorage.setItem(CONFIG.CACHE_PREFIX + key, payload);
     cleanPersistentCache();
-  } catch {
-    // La caché no debe impedir que se carguen las letras.
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") {
+      evictOldestPersistent(12);
+      try { localStorage.setItem(CONFIG.CACHE_PREFIX + key, payload); } catch {}
+    }
   }
 }
 
 function cleanPersistentCache() {
   try {
     const keys = [];
-
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
-
-      if (key?.startsWith(CONFIG.CACHE_PREFIX)) {
-        keys.push(key);
-      }
+      if (key?.startsWith(CONFIG.CACHE_PREFIX)) keys.push(key);
     }
 
-    if (keys.length <= CONFIG.CACHE_MAX_ITEMS) {
-      return;
-    }
+    if (keys.length <= CONFIG.CACHE_MAX_ITEMS) return;
 
     const entries = keys.map(key => {
       try {
-        const value = JSON.parse(
-          localStorage.getItem(key)
-        );
-
-        return {
-          key,
-          timestamp: value?.timestamp || 0
-        };
+        const value = JSON.parse(localStorage.getItem(key));
+        return { key, timestamp: value?.timestamp || 0 };
       } catch {
         return { key, timestamp: 0 };
       }
     });
 
-    entries.sort(
-      (a, b) => a.timestamp - b.timestamp
-    );
-
-    const removeCount =
-      entries.length - CONFIG.CACHE_MAX_ITEMS;
+    entries.sort((a, b) => a.timestamp - b.timestamp);
+    const removeCount = entries.length - CONFIG.CACHE_MAX_ITEMS;
 
     for (let i = 0; i < removeCount; i++) {
       localStorage.removeItem(entries[i].key);
     }
-  } catch {
-    // Almacenamiento no disponible.
-  }
+  } catch {}
 }
 
 function getCachedLyrics(key) {
@@ -459,10 +473,8 @@ function getCachedLyrics(key) {
     const entry = lyricsCache.get(key);
 
     if (Date.now() <= entry.expires) {
-      // Actualizar posición para comportamiento LRU.
       lyricsCache.delete(key);
       lyricsCache.set(key, entry);
-
       return entry.data;
     }
 
@@ -470,7 +482,6 @@ function getCachedLyrics(key) {
   }
 
   const persistent = readPersistentCache(key);
-
   if (persistent) {
     setCachedLyrics(key, persistent, false);
     return persistent;
@@ -483,9 +494,7 @@ function setCachedLyrics(key, data, persist = true) {
   if (!key || !data) return;
 
   const compact = toCacheable(data);
-
   lyricsCache.delete(key);
-
   lyricsCache.set(key, {
     expires: Date.now() + ttlFor(compact),
     data: compact
@@ -509,25 +518,14 @@ function parseTimestamp(minutes, seconds, fraction = "0") {
   const min = Number(minutes);
   const sec = Number(seconds);
 
-  if (
-    !Number.isFinite(min) ||
-    !Number.isFinite(sec) ||
-    sec >= 60
-  ) {
+  if (!Number.isFinite(min) || !Number.isFinite(sec) || sec >= 60) {
     return null;
   }
 
   const digits = String(fraction || "0");
+  const milliseconds = Number(digits.padEnd(3, "0").slice(0, 3));
 
-  const milliseconds = Number(
-    digits.padEnd(3, "0").slice(0, 3)
-  );
-
-  return (
-    min * 60 +
-    sec +
-    milliseconds / 1000
-  );
+  return min * 60 + sec + milliseconds / 1000;
 }
 
 function pad2(value) {
@@ -576,18 +574,11 @@ function parseLRCMetadata(text) {
 
     for (const [key, pattern] of Object.entries(patterns)) {
       const match = line.match(pattern);
-
-      if (match) {
-        metadata[key] = normalizeText(match[1]);
-      }
+      if (match) metadata[key] = normalizeText(match[1]);
     }
 
-    const offsetMatch = line.match(
-      /^\[offset:\s*([+-]?\d+)\s*\]$/i
-    );
-
+    const offsetMatch = line.match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
     if (offsetMatch) {
-      // Según la especificación LRC, un offset positivo ADELANTA la letra.
       metadata.offset = Number(offsetMatch[1]) / 1000;
     }
   }
@@ -597,30 +588,21 @@ function parseLRCMetadata(text) {
 
 /* =========================================================
    ENHANCED LRC
-   Soporta timestamps por línea y por palabra/sílaba.
 ========================================================= */
 
 function parseEnhancedLine(rawText, lineStart, offset = 0) {
-  const matches = [
-    ...rawText.matchAll(WORD_TIME_TAG)
-  ];
+  const matches = [...rawText.matchAll(WORD_TIME_TAG)];
 
   if (!matches.length) {
     return {
-      text: rawText
-        .replace(/<[^>]*>/g, "")
-        .trim(),
+      text: rawText.replace(/<[^>]*>/g, "").trim(),
       words: []
     };
   }
 
   const words = [];
 
-  // Texto que aparece antes de la primera etiqueta de palabra.
-  const leading = rawText
-    .slice(0, matches[0].index)
-    .replace(/<[^>]*>/g, "");
-
+  const leading = rawText.slice(0, matches[0].index).replace(/<[^>]*>/g, "");
   if (leading.trim()) {
     words.push({
       text: leading.trim(),
@@ -632,23 +614,12 @@ function parseEnhancedLine(rawText, lineStart, offset = 0) {
 
   for (let i = 0; i < matches.length; i++) {
     const match = matches[i];
-
-    const timestamp = parseTimestamp(
-      match[1],
-      match[2],
-      match[3] || "0"
-    );
-
+    const timestamp = parseTimestamp(match[1], match[2], match[3] || "0");
     if (timestamp === null) continue;
 
     const nextMatch = matches[i + 1];
+    const end = nextMatch ? nextMatch.index : rawText.length;
 
-    const end = nextMatch
-      ? nextMatch.index
-      : rawText.length;
-
-    // Sin trim: el espacio final indica si la palabra termina ahí
-    // (en sílabas no hay espacio entre una y otra).
     const segment = rawText
       .slice(match.index + match[0].length, end)
       .replace(/<[^>]*>/g, "");
@@ -659,7 +630,6 @@ function parseEnhancedLine(rawText, lineStart, offset = 0) {
       if (/\s/.test(segment) && words.length) {
         words[words.length - 1].space = true;
       }
-
       continue;
     }
 
@@ -672,22 +642,15 @@ function parseEnhancedLine(rawText, lineStart, offset = 0) {
   }
 
   for (let i = 0; i < words.length; i++) {
-    words[i].end =
-      words[i + 1]?.start ?? null;
+    words[i].end = words[i + 1]?.start ?? null;
   }
 
   const text = words
-    .map((word, index) =>
-      word.text +
-      (word.space && index < words.length - 1 ? " " : "")
-    )
+    .map((word, index) => word.text + (word.space && index < words.length - 1 ? " " : ""))
     .join("")
     .trim();
 
-  return {
-    text,
-    words
-  };
+  return { text, words };
 }
 
 export function parseLRC(text) {
@@ -701,22 +664,16 @@ export function parseLRC(text) {
 
   const metadata = parseLRCMetadata(text);
   const result = [];
-
   const lines = text.split(/\r?\n/);
 
   for (const rawLine of lines) {
     const lineMatch = rawLine.match(LEADING_LINE_TAGS);
-
     if (!lineMatch) continue;
 
-    const stamps = [
-      ...lineMatch[1].matchAll(LINE_TIME_TAG)
-    ];
-
+    const stamps = [...lineMatch[1].matchAll(LINE_TIME_TAG)];
     if (!stamps.length) continue;
 
     const lyricText = lineMatch[2].trim();
-
     const baseTimestamp = parseTimestamp(
       stamps[0][1],
       stamps[0][2],
@@ -734,26 +691,16 @@ export function parseLRC(text) {
       : { text: "", words: [] };
 
     for (const stamp of stamps) {
-      const timestamp = parseTimestamp(
-        stamp[1],
-        stamp[2],
-        stamp[3] || "0"
-      );
-
+      const timestamp = parseTimestamp(stamp[1], stamp[2], stamp[3] || "0");
       if (timestamp === null) continue;
 
-      const time = Math.max(
-        0,
-        timestamp - metadata.offset
-      );
-
-      // Estribillos repetidos: [00:10][01:30]texto → las palabras se desplazan.
+      const time = Math.max(0, timestamp - metadata.offset);
       const delta = timestamp - baseTimestamp;
 
       result.push({
         time,
         text: wordData.text || lyricText,
-        gap: !lyricText,
+        gap: !lyricText || lyricText === "♪",
         words: wordData.words.map(word => ({
           ...word,
           start: word.start + delta,
@@ -765,17 +712,11 @@ export function parseLRC(text) {
 
   result.sort((a, b) => a.time - b.time);
 
-  // Quitar duplicados exactos, líneas vacías iniciales y vacías consecutivas.
   const unique = [];
-
   for (const line of result) {
     const previous = unique[unique.length - 1];
 
-    if (
-      previous &&
-      previous.time === line.time &&
-      previous.text === line.text
-    ) {
+    if (previous && previous.time === line.time && previous.text === line.text) {
       continue;
     }
 
@@ -786,31 +727,19 @@ export function parseLRC(text) {
     unique.push(line);
   }
 
-  // Añadir duración estimada a palabras sin final.
   for (let i = 0; i < unique.length; i++) {
     const line = unique[i];
     const nextLine = unique[i + 1];
-
-    const lineEnd = nextLine
-      ? nextLine.time
-      : line.time + 8;
+    const lineEnd = nextLine ? nextLine.time : line.time + 8;
 
     for (let j = 0; j < line.words.length; j++) {
       const word = line.words[j];
 
-      if (
-        !Number.isFinite(word.end) ||
-        word.end === null
-      ) {
-        word.end =
-          line.words[j + 1]?.start ??
-          lineEnd;
+      if (!Number.isFinite(word.end) || word.end === null) {
+        word.end = line.words[j + 1]?.start ?? lineEnd;
       }
 
-      word.end = Math.max(
-        word.start,
-        word.end
-      );
+      word.end = Math.max(word.start, word.end);
     }
   }
 
@@ -818,7 +747,7 @@ export function parseLRC(text) {
 }
 
 /* =========================================================
-   LRC MEJORADO (construcción) Y WORD TIMINGS DEL BACKEND
+   LRC MEJORADO Y WORD TIMINGS DEL BACKEND
 ========================================================= */
 
 function buildEnhancedLRC(lines) {
@@ -828,10 +757,7 @@ function buildEnhancedLRC(lines) {
 
       if (line.words?.length) {
         return head + line.words
-          .map(word =>
-            `<${formatStamp(word.start)}>${word.text}` +
-            (word.space !== false ? " " : "")
-          )
+          .map(word => `<${formatStamp(word.start)}>${word.text}` + (word.space !== false ? " " : ""))
           .join("")
           .trimEnd();
       }
@@ -841,7 +767,6 @@ function buildEnhancedLRC(lines) {
     .join("\n");
 }
 
-/* Coloca cada palabra dentro de su línea comprobando que el texto coincida. */
 function alignWords(lineText, words) {
   if (!words.length) return null;
 
@@ -851,11 +776,9 @@ function alignWords(lineText, words) {
 
   for (const word of words) {
     const wordText = normalizeText(word.text);
-
     if (!wordText) continue;
 
     const index = text.indexOf(wordText, cursor);
-
     if (index < 0 || index - cursor > 3) return null;
 
     const after = index + wordText.length;
@@ -870,10 +793,7 @@ function alignWords(lineText, words) {
     cursor = after;
   }
 
-  const rest = text
-    .slice(cursor)
-    .replace(/[\s\p{P}]/gu, "");
-
+  const rest = text.slice(cursor).replace(/[\s\p{P}]/gu, "");
   if (rest.length > 2) return null;
 
   return output.length ? output : null;
@@ -883,21 +803,14 @@ function enrichWithWordTimings(lrcText, wordTimings) {
   if (parseLRCMetadata(lrcText).offset !== 0) return null;
 
   const lines = parseLRC(lrcText);
-
   if (!lines.length) return null;
 
   const words = wordTimings
-    .filter(word =>
-      word &&
-      typeof word.text === "string" &&
-      Number.isFinite(Number(word.start))
-    )
+    .filter(word => word && typeof word.text === "string" && Number.isFinite(Number(word.start)))
     .map(word => ({
       text: word.text,
       start: Number(word.start),
-      end: word.end === null || word.end === undefined
-        ? null
-        : Number(word.end)
+      end: word.end === null || word.end === undefined ? null : Number(word.end)
     }))
     .sort((a, b) => a.start - b.start);
 
@@ -912,38 +825,27 @@ function enrichWithWordTimings(lrcText, wordTimings) {
     const nextTime = lines[i + 1]?.time ?? Infinity;
     const group = [];
 
-    while (
-      cursor < words.length &&
-      words[cursor].start < nextTime - 0.05
-    ) {
-      if (words[cursor].start >= line.time - 0.3) {
-        group.push(words[cursor]);
-      }
-
+    while (cursor < words.length && words[cursor].start < nextTime - 0.05) {
+      if (words[cursor].start >= line.time - 0.3) group.push(words[cursor]);
       cursor++;
     }
 
     if (line.gap) continue;
-
     textLines++;
 
     const aligned = alignWords(line.text, group);
-
     if (aligned) {
       line.words = aligned;
       matched++;
     }
   }
 
-  // Si casi nada coincide, es mejor dejar la letra por línea.
   if (!textLines || matched < textLines * 0.6) return null;
-
   return buildEnhancedLRC(lines);
 }
 
 /* =========================================================
    NORMALIZACIÓN DE RESPUESTAS JSON
-   Permite integrar proveedores con estructuras diferentes.
 ========================================================= */
 
 function detectTimeScale(values) {
@@ -951,22 +853,15 @@ function detectTimeScale(values) {
 
   for (const value of values) {
     const number = Number(value);
-
-    if (Number.isFinite(number) && number >= 0 && number > max) {
-      max = number;
-    }
+    if (Number.isFinite(number) && number >= 0 && number > max) max = number;
   }
 
   if (max === -Infinity) return 1;
-
-  // Ninguna canción dura más de 2 h: un máximo mayor implica milisegundos.
   return max > 7200 ? 0.001 : 1;
 }
 
 function normalizeTimedJSON(data) {
-  if (!data || typeof data !== "object") {
-    return [];
-  }
+  if (!data || typeof data !== "object") return [];
 
   const sourceLines =
     data.lines ||
@@ -981,57 +876,36 @@ function normalizeTimedJSON(data) {
     .filter(item => item && typeof item === "object");
 
   const startOf = item =>
-    item.start ??
-    item.time ??
-    item.timestamp ??
-    item.startTime ??
-    item.start_time;
+    item.start ?? item.time ?? item.timestamp ?? item.startTime ?? item.start_time;
 
   const scale = detectTimeScale(items.map(startOf));
   const lines = [];
 
   for (const item of items) {
     const rawTime = startOf(item);
-
     if (!isFiniteNumber(rawTime)) continue;
 
     const time = Number(rawTime) * scale;
     const nested = Array.isArray(item.words) ? item.words : null;
-
     let rawText = item.text ?? item.lyric ?? item.content;
 
     if (rawText === null || rawText === undefined) {
       rawText = typeof item.words === "string"
         ? item.words
         : nested
-          ? nested
-              .map(word => word?.text ?? word?.word ?? "")
-              .join(" ")
+          ? nested.map(word => word?.text ?? word?.word ?? "").join(" ")
           : "";
     }
 
     const text = normalizeText(rawText);
-
     if (!text) continue;
 
     const words = nested
       ? nested
           .filter(word => word && typeof word === "object")
           .map(word => {
-            const start = Number(
-              word.start ??
-              word.time ??
-              word.timestamp ??
-              rawTime
-            ) * scale;
-
-            const end = Number(
-              word.end ??
-              word.endTime ??
-              word.end_time ??
-              start / scale
-            ) * scale;
-
+            const start = Number(word.start ?? word.time ?? word.timestamp ?? rawTime) * scale;
+            const end = Number(word.end ?? word.endTime ?? word.end_time ?? start / scale) * scale;
             return {
               text: normalizeText(word.text || word.word || ""),
               start,
@@ -1039,52 +913,27 @@ function normalizeTimedJSON(data) {
               space: true
             };
           })
-          .filter(word =>
-            word.text &&
-            Number.isFinite(word.start)
-          )
+          .filter(word => word.text && Number.isFinite(word.start))
       : [];
 
-    lines.push({
-      time,
-      text,
-      words
-    });
+    lines.push({ time, text, words });
   }
 
   lines.sort((a, b) => a.time - b.time);
-
   return lines;
 }
 
 function extractSyncedLyrics(data) {
   if (!data) return "";
 
-  if (typeof data.syncedLyrics === "string") {
-    return data.syncedLyrics;
-  }
-
-  if (typeof data.lrc === "string") {
-    return data.lrc;
-  }
-
-  if (typeof data.timedLyrics === "string") {
-    return data.timedLyrics;
-  }
-
-  if (typeof data.wordSyncedLyrics === "string") {
-    return data.wordSyncedLyrics;
-  }
-
-  if (typeof data.enhancedLyrics === "string") {
-    return data.enhancedLyrics;
-  }
+  if (typeof data.syncedLyrics === "string") return data.syncedLyrics;
+  if (typeof data.lrc === "string") return data.lrc;
+  if (typeof data.timedLyrics === "string") return data.timedLyrics;
+  if (typeof data.wordSyncedLyrics === "string") return data.wordSyncedLyrics;
+  if (typeof data.enhancedLyrics === "string") return data.enhancedLyrics;
 
   const timedLines = normalizeTimedJSON(data);
-
-  if (timedLines.length) {
-    return buildEnhancedLRC(timedLines);
-  }
+  if (timedLines.length) return buildEnhancedLRC(timedLines);
 
   return "";
 }
@@ -1094,57 +943,49 @@ function extractSyncedLyrics(data) {
 ========================================================= */
 
 export function prepareLyricsData(data) {
-  if (!data || typeof data !== "object") {
-    return null;
+  if (!data || typeof data !== "object") return null;
+
+  if (data.instrumental) {
+    return {
+      text: "Instrumental",
+      syncedLyrics: "",
+      plainLyrics: "Instrumental",
+      instrumental: true,
+      source: data.source || data.provider || "Desconocida",
+      language: data.language || null,
+      introOffsetSeconds: 0
+    };
   }
 
   let syncedLyrics = extractSyncedLyrics(data);
 
-  // El backend envía las palabras aparte: se incrustan en el LRC.
   if (
     syncedLyrics &&
     !INLINE_WORD_TAG_TEST.test(syncedLyrics) &&
     Array.isArray(data.wordTimings) &&
     data.wordTimings.length
   ) {
-    syncedLyrics =
-      enrichWithWordTimings(syncedLyrics, data.wordTimings) ||
-      syncedLyrics;
+    syncedLyrics = enrichWithWordTimings(syncedLyrics, data.wordTimings) || syncedLyrics;
   }
 
   const plainLyrics =
     data.plainLyrics ||
     data.plain ||
-    (
-      !syncedLyrics &&
-      typeof data.text === "string"
-        ? data.text
-        : ""
-    );
+    (!syncedLyrics && typeof data.text === "string" ? data.text : "");
 
-  const text =
-    syncedLyrics ||
-    plainLyrics ||
-    data.text;
+  const text = syncedLyrics || plainLyrics || data.text;
 
-  if (
-    typeof text !== "string" ||
-    !text.trim()
-  ) {
-    return null;
-  }
+  if (typeof text !== "string" || !text.trim()) return null;
 
-  // diagnostics y wordTimings no se conservan.
   const { diagnostics, wordTimings, ...rest } = data;
 
   return {
     ...rest,
     text,
     syncedLyrics,
-    plainLyrics:
-      typeof plainLyrics === "string"
-        ? plainLyrics
-        : "",
+    plainLyrics: typeof plainLyrics === "string" ? plainLyrics : "",
+    instrumental: false,
+    introOffsetSeconds: Number(data.introOffsetSeconds || data.metadata?.introOffsetSeconds || 0),
     source: data.source || data.provider || "Desconocida"
   };
 }
@@ -1179,7 +1020,7 @@ function cancelCurrentRequest() {
 }
 
 /* =========================================================
-   RENDERIZADO SEGURO (DOM, sin espacios sobrantes)
+   RENDERIZADO SEGURO
 ========================================================= */
 
 function appendWordSpans(element, words) {
@@ -1207,16 +1048,14 @@ function renderSyncedLines(container) {
   parsedLines.forEach((line, index) => {
     const element = document.createElement("div");
 
-    element.className = line.gap
-      ? "lyric-line lyric-gap"
-      : "lyric-line";
-
+    element.className = line.gap ? "lyric-line lyric-gap" : "lyric-line";
     element.dataset.index = String(index);
     element.dataset.time = String(line.time);
+    if (!line.gap) element.tabIndex = 0;
 
     if (line.gap) {
       element.setAttribute("aria-hidden", "true");
-      element.textContent = " ";
+      element.textContent = "♪";
     } else if (line.words?.length) {
       appendWordSpans(element, line.words);
     } else {
@@ -1230,10 +1069,9 @@ function renderSyncedLines(container) {
   container.replaceChildren(fragment);
   lineElements = elements;
 
-  container.dataset.lyricsType =
-    parsedLines.some(line => line.words?.length)
-      ? "word"
-      : "line";
+  container.dataset.lyricsType = parsedLines.some(line => line.words?.length)
+    ? "word"
+    : "line";
 }
 
 function renderPlainText(container, text) {
@@ -1250,23 +1088,18 @@ function renderPlainText(container, text) {
     if (count >= CONFIG.MAX_LINES) break;
 
     if (!line) {
-      // Un solo espacio entre estrofas.
       if (!previousBlank) {
         const gap = document.createElement("div");
-
         gap.className = "lyric-gap";
         gap.setAttribute("aria-hidden", "true");
-        gap.textContent = " ";
-
+        gap.textContent = " ";
         fragment.appendChild(gap);
         previousBlank = true;
       }
-
       continue;
     }
 
     const element = document.createElement("div");
-
     element.className = "lyric-line";
     element.textContent = line;
 
@@ -1286,30 +1119,18 @@ function renderPlainText(container, text) {
 
 function recenterActiveLine() {
   if (activeLineIndex < 0) return;
-
   lastScrollIndex = -1;
-
-  scrollActiveLine(
-    lineElements[activeLineIndex],
-    activeLineIndex
-  );
+  scrollActiveLine(lineElements[activeLineIndex], activeLineIndex);
 }
 
 function bindManualScrollDetection(container) {
-  if (
-    scrollListenersBound &&
-    lyricsContainer === container
-  ) {
-    return;
-  }
+  if (scrollListenersBound && lyricsContainer === container) return;
 
   lyricsContainer = container;
   scrollListenersBound = true;
 
   const markManualScroll = () => {
-    manualScrollUntil =
-      Date.now() + CONFIG.SCROLL_RESUME_DELAY;
-
+    manualScrollUntil = Date.now() + CONFIG.SCROLL_RESUME_DELAY;
     clearTimeout(scrollResumeTimer);
 
     scrollResumeTimer = setTimeout(() => {
@@ -1318,44 +1139,18 @@ function bindManualScrollDetection(container) {
     }, CONFIG.SCROLL_RESUME_DELAY);
   };
 
-  container.addEventListener(
-    "wheel",
-    markManualScroll,
-    { passive: true }
-  );
-
-  container.addEventListener(
-    "touchstart",
-    markManualScroll,
-    { passive: true }
-  );
-
-  container.addEventListener(
-    "touchmove",
-    markManualScroll,
-    { passive: true }
-  );
-
-  container.addEventListener(
-    "pointerdown",
-    markManualScroll,
-    { passive: true }
-  );
+  container.addEventListener("wheel", markManualScroll, { passive: true });
+  container.addEventListener("touchstart", markManualScroll, { passive: true });
+  container.addEventListener("touchmove", markManualScroll, { passive: true });
+  container.addEventListener("pointerdown", markManualScroll, { passive: true });
 }
 
 function isAutoScrollEnabled() {
-  return (
-    window.ShunelLyricsStudio
-      ?.getSettings?.()
-      ?.autoScroll ?? true
-  );
+  return window.ShunelLyricsStudio?.getSettings?.()?.autoScroll ?? true;
 }
 
 function shouldAutoScroll() {
-  return (
-    isAutoScrollEnabled() &&
-    Date.now() >= manualScrollUntil
-  );
+  return isAutoScrollEnabled() && Date.now() >= manualScrollUntil;
 }
 
 function scrollContainerTo(container, top, behavior) {
@@ -1368,44 +1163,26 @@ function scrollContainerTo(container, top, behavior) {
 
 function scrollActiveLine(element, index) {
   if (!element || index === lastScrollIndex) return;
-
   if (!shouldAutoScroll()) return;
 
   const container = getLyricsContainer();
-
   if (!container) return;
 
   const containerRect = container.getBoundingClientRect();
   const elementRect = element.getBoundingClientRect();
 
-  // Distancia de la línea al centro visible; no depende de offsetParent.
   const offsetFromCenter =
     (elementRect.top + elementRect.height / 2) -
     (containerRect.top + containerRect.height / 2);
 
-  const tolerance =
-    containerRect.height *
-    CONFIG.SCROLL_CENTER_TOLERANCE;
-
-  // Evitar mover la vista si la línea ya está casi centrada.
+  const tolerance = containerRect.height * CONFIG.SCROLL_CENTER_TOLERANCE;
   if (Math.abs(offsetFromCenter) < tolerance) return;
 
   lastScrollIndex = index;
 
-  const behavior = isReducedMotion()
-    ? "auto"
-    : "smooth";
-
-  const maxTop = Math.max(
-    0,
-    container.scrollHeight - container.clientHeight
-  );
-
-  const targetTop = clamp(
-    container.scrollTop + offsetFromCenter,
-    0,
-    maxTop
-  );
+  const behavior = isReducedMotion() ? "auto" : "smooth";
+  const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  const targetTop = clamp(container.scrollTop + offsetFromCenter, 0, maxTop);
 
   scrollContainerTo(container, targetTop, behavior);
 }
@@ -1416,79 +1193,69 @@ function scrollActiveLine(element, index) {
 
 function displayLyrics(data, container, titleEl) {
   const prepared = prepareLyricsData(data);
-
-  if (!prepared || !container) {
-    return false;
-  }
+  if (!prepared || !container) return false;
 
   resetLyrics();
-
   currentLyricsData = prepared;
 
+  if (prepared.instrumental) {
+    if (titleEl) titleEl.textContent = "Instrumental";
+    setLyricsStatus("Esta canción es instrumental.");
+    container.dataset.lyricsSynced = "false";
+    container.dataset.lyricsType = "instrumental";
+    container.dataset.lyricsSource = prepared.source || "Desconocida";
+    container.dataset.lyricsIntroOffset = "0";
+    window.ShunelLyricsStudio?.refreshLyrics?.();
+    return true;
+  }
+
   const syncedText = prepared.syncedLyrics;
+  parsedLines = syncedText ? parseLRC(syncedText) : [];
 
-  parsedLines = syncedText
-    ? parseLRC(syncedText)
-    : [];
-
-  // Solo huecos, sin texto: no es una letra sincronizada.
   if (!parsedLines.some(line => line.text)) {
     parsedLines = [];
   }
 
-  currentMetadata = syncedText
-    ? parseLRCMetadata(syncedText)
-    : {};
+  currentMetadata = syncedText ? parseLRCMetadata(syncedText) : {};
 
   if (parsedLines.length) {
     if (titleEl) {
-      titleEl.textContent = parsedLines.some(
-        line => line.words?.length
-      )
+      const base = parsedLines.some(line => line.words?.length)
         ? "Letra sincronizada por palabra"
         : "Letra sincronizada";
+      titleEl.textContent = prepared.introOffsetSeconds
+        ? `${base} · Intro +${Math.round(prepared.introOffsetSeconds)}s`
+        : base;
     }
 
     renderSyncedLines(container);
     bindManualScrollDetection(container);
-
     container.dataset.lyricsSynced = "true";
   } else {
-    if (titleEl) {
-      titleEl.textContent = "Letra";
-    }
-
-    renderPlainText(
-      container,
-      prepared.plainLyrics || prepared.text
-    );
-
+    if (titleEl) titleEl.textContent = "Letra";
+    renderPlainText(container, prepared.plainLyrics || prepared.text);
     container.dataset.lyricsSynced = "false";
   }
 
   bindLineSeeking(container);
-
-  // La letra nueva siempre empieza arriba.
   container.scrollTop = 0;
 
-  container.dataset.lyricsSource =
-    prepared.source || "Desconocida";
-
-  container.dataset.lyricsType =
-    parsedLines.some(line => line.words?.length)
-      ? "word"
-      : parsedLines.length
-        ? "line"
-        : "plain";
+  container.dataset.lyricsSource = prepared.source || "Desconocida";
+  container.dataset.lyricsIntroOffset = String(prepared.introOffsetSeconds || 0);
+  container.dataset.lyricsUserOffset = String(currentUserOffset);
+  container.dataset.lyricsType = parsedLines.some(line => line.words?.length)
+    ? "word"
+    : parsedLines.length
+      ? "line"
+      : "plain";
 
   if (prepared.language) {
-    container.dataset.lyricsLanguage =
-      prepared.language;
+    container.dataset.lyricsLanguage = prepared.language;
+  } else {
+    delete container.dataset.lyricsLanguage;
   }
 
-  window.ShunelLyricsStudio
-    ?.refreshLyrics?.();
-
+  window.ShunelLyricsStudio?.refreshLyrics?.();
   return true;
 }
 
@@ -1498,20 +1265,13 @@ function displayLyrics(data, container, titleEl) {
 
 function parseRetryAfter(response) {
   const header = response.headers.get("Retry-After");
-
   if (!header) return 1000;
 
   const seconds = Number(header);
-
-  if (Number.isFinite(seconds)) {
-    return clamp(seconds * 1000, 500, 5000);
-  }
+  if (Number.isFinite(seconds)) return clamp(seconds * 1000, 500, 5000);
 
   const date = Date.parse(header);
-
-  if (Number.isFinite(date)) {
-    return clamp(date - Date.now(), 500, 5000);
-  }
+  if (Number.isFinite(date)) return clamp(date - Date.now(), 500, 5000);
 
   return 1000;
 }
@@ -1540,11 +1300,7 @@ function delay(ms, signal) {
 async function fetchLyricsWithRetry(url, signal) {
   let lastError = null;
 
-  for (
-    let attempt = 0;
-    attempt <= CONFIG.MAX_RETRIES;
-    attempt++
-  ) {
+  for (let attempt = 0; attempt <= CONFIG.MAX_RETRIES; attempt++) {
     if (signal.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
@@ -1557,143 +1313,131 @@ async function fetchLyricsWithRetry(url, signal) {
       requestController.abort();
     }, CONFIG.REQUEST_TIMEOUT);
 
-    const abortHandler = () => {
-      requestController.abort();
-    };
-
-    signal.addEventListener(
-      "abort",
-      abortHandler,
-      { once: true }
-    );
+    const abortHandler = () => requestController.abort();
+    signal.addEventListener("abort", abortHandler, { once: true });
 
     try {
       const response = await fetch(url, {
         method: "GET",
         signal: requestController.signal,
-        headers: {
-          Accept: "application/json"
-        },
+        headers: { Accept: "application/json" },
         cache: "no-store"
       });
 
-      // El 504 del backend ya agotó todo su tiempo: reintentar no ayuda.
       const retryable =
         response.status === 429 ||
         (response.status >= 500 && response.status !== 504);
 
       if (retryable && attempt < CONFIG.MAX_RETRIES) {
         clearTimeout(timeoutId);
-
-        try {
-          await response.body?.cancel();
-        } catch {
-          // Nada que cancelar.
-        }
+        try { await response.body?.cancel(); } catch {}
 
         const wait = response.status === 429
           ? parseRetryAfter(response)
-          : 500 * (attempt + 1);
+          : 450 * (attempt + 1);
 
         await delay(wait, signal);
         continue;
       }
 
       return response;
-
     } catch (error) {
-      if (signal.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-
-      // Un timeout NO es una cancelación: se informa al usuario.
-      if (timedOut) {
-        throw new LyricsTimeoutError();
-      }
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (timedOut) throw new LyricsTimeoutError();
 
       lastError = error;
-
       if (attempt >= CONFIG.MAX_RETRIES) break;
 
-      await delay(
-        400 * (attempt + 1),
-        signal
-      );
-
+      await delay(400 * (attempt + 1), signal);
     } finally {
       clearTimeout(timeoutId);
-
-      signal.removeEventListener(
-        "abort",
-        abortHandler
-      );
+      signal.removeEventListener("abort", abortHandler);
     }
   }
 
-  throw lastError ||
-    new Error("No se pudo conectar con el servicio de letras.");
+  throw lastError || new Error("No se pudo conectar con el servicio de letras.");
 }
 
 /* =========================================================
    CONSTRUIR CONSULTA
 ========================================================= */
 
-function buildLyricsURL(track) {
+function buildLyricsURL(track, options = {}) {
   const params = new URLSearchParams();
-
   const { title, artist } = getTrackIdentity(track);
   const videoId = getTrackVideoId(track);
   const duration = getTrackDuration(track);
 
-  params.set("title", title);
-
-  if (artist) {
-    params.set("artist", artist);
-  }
-
-  if (videoId) {
-    params.set("videoId", videoId);
-  }
-
-  if (duration > 0) {
-    params.set("duration", String(Math.round(duration)));
-  }
+  if (title) params.set("title", title);
+  if (artist) params.set("artist", artist);
+  if (videoId) params.set("videoId", videoId);
+  if (duration > 0) params.set("duration", String(Math.round(duration)));
+  if (track?.album) params.set("album", String(track.album).slice(0, 180));
+  if (options.refresh) params.set("refresh", "1");
 
   return `${CONFIG.API_URL}?${params.toString()}`;
 }
 
 /* =========================================================
-   BÚSQUEDA PRINCIPAL
+   BÚSQUEDA PRINCIPAL Y PREFETCH
 ========================================================= */
 
-export async function loadLyricsForTrack(track) {
+export async function prefetchLyricsForTrack(track) {
+  if (!track) return false;
+  const cacheKey = getCacheKey(track);
+  if (!cacheKey || getCachedLyrics(cacheKey) || prefetchInFlight.has(cacheKey)) {
+    return false;
+  }
+
+  const controller = new AbortController();
+  const promise = (async () => {
+    try {
+      const response = await fetchLyricsWithRetry(buildLyricsURL(track), controller.signal);
+      if (!response.ok) return false;
+      const data = await response.json();
+      const prepared = prepareLyricsData(data);
+      if (!prepared) return false;
+      setCachedLyrics(cacheKey, prepared);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      prefetchInFlight.delete(cacheKey);
+    }
+  })();
+
+  prefetchInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+export async function loadLyricsForTrack(track, options = {}) {
   const container = getLyricsContainer();
   const subtitle = getLyricsSubtitle();
   const titleEl = getLyricsTitle();
 
   if (!container || !track) return;
 
+  const cacheKey = getCacheKey(track);
+  const refresh = Boolean(options?.refresh);
+
+  if (!refresh && currentTrackKey === cacheKey && currentLyricsData) {
+    return;
+  }
+
   cancelCurrentRequest();
 
   const requestId = ++currentRequestId;
-
   currentAbortController = new AbortController();
-
   const signal = currentAbortController.signal;
 
   resetLyrics();
 
   const { title, artist } = getTrackIdentity(track);
-
-  const cacheKey = getCacheKey(track);
-
   currentTrackKey = cacheKey;
+  currentUserOffset = readUserOffset(cacheKey);
 
   if (subtitle) {
-    subtitle.textContent =
-      artist
-        ? `${artist} — ${title}`
-        : title;
+    subtitle.textContent = artist ? `${artist} — ${title}` : title;
   }
 
   if (titleEl) {
@@ -1703,126 +1447,74 @@ export async function loadLyricsForTrack(track) {
   container.dataset.lyricsSource = "";
   container.dataset.lyricsSynced = "false";
   container.dataset.lyricsType = "";
+  container.dataset.lyricsIntroOffset = "0";
+  container.dataset.lyricsUserOffset = String(currentUserOffset);
 
-  setLyricsStatus(
-    "Buscando letras en varias fuentes..."
-  );
+  setLyricsStatus("Buscando letras en varias fuentes...");
 
-  // Caché primero.
-  const cached = getCachedLyrics(cacheKey);
-
-  if (cached) {
-    if (
-      requestId !== currentRequestId ||
-      signal.aborted
-    ) {
-      return;
-    }
-
-    if (displayLyrics(cached, container, titleEl)) {
-      if (titleEl) {
-        titleEl.textContent += " · Caché";
+  if (!refresh) {
+    const cached = getCachedLyrics(cacheKey);
+    if (cached) {
+      if (requestId !== currentRequestId || signal.aborted) return;
+      if (displayLyrics(cached, container, titleEl)) {
+        if (titleEl) titleEl.textContent += " · Caché";
+        return;
       }
-
-      return;
     }
   }
 
   try {
-    const url = buildLyricsURL(track);
+    const url = buildLyricsURL(track, { refresh });
+    const response = await fetchLyricsWithRetry(url, signal);
 
-    const response = await fetchLyricsWithRetry(
-      url,
-      signal
-    );
-
-    if (
-      signal.aborted ||
-      requestId !== currentRequestId
-    ) {
+    if (signal.aborted || requestId !== currentRequestId || currentTrackKey !== cacheKey) {
       return;
     }
 
     if (response.status === 404) {
-      if (titleEl) {
-        titleEl.textContent = "Sin letra";
-      }
-
-      setLyricsStatus(
-        "No encontramos una letra disponible para esta canción."
-      );
-
+      if (titleEl) titleEl.textContent = "Sin letra";
+      setLyricsStatus("No encontramos una letra disponible para esta canción.");
       return;
     }
 
-    if (response.status === 504) {
-      throw new LyricsTimeoutError();
-    }
-
-    if (!response.ok) {
-      throw new Error(
-        `Lyrics API: ${response.status}`
-      );
-    }
+    if (response.status === 504) throw new LyricsTimeoutError();
+    if (!response.ok) throw new Error(`Lyrics API: ${response.status}`);
 
     const data = await response.json();
 
-    if (
-      signal.aborted ||
-      requestId !== currentRequestId
-    ) {
+    if (signal.aborted || requestId !== currentRequestId || currentTrackKey !== cacheKey) {
       return;
     }
 
     const prepared = prepareLyricsData(data);
-
     if (!prepared) {
-      throw new Error(
-        "El servicio devolvió una respuesta sin letras."
-      );
+      throw new Error("El servicio devolvió una respuesta sin letras.");
     }
 
     setCachedLyrics(cacheKey, prepared);
-
-    displayLyrics(
-      prepared,
-      container,
-      titleEl
-    );
-
+    displayLyrics(prepared, container, titleEl);
   } catch (error) {
-    // Solo se ignora una cancelación real (otra canción o clearLyrics).
-    if (
-      signal.aborted ||
-      requestId !== currentRequestId
-    ) {
-      return;
-    }
+    if (signal.aborted || requestId !== currentRequestId) return;
 
-    console.error(
-      "[Shunel Lyrics] Error:",
-      error
-    );
-
+    console.error("[Shunel Lyrics] Error:", error);
     const timedOut = error?.name === "TimeoutError";
 
     if (titleEl) {
-      titleEl.textContent = timedOut
-        ? "Tardó demasiado"
-        : "Error al cargar";
+      titleEl.textContent = timedOut ? "Tardó demasiado" : "Error al cargar";
     }
 
     setLyricsStatus(
-      timedOut
-        ? "La búsqueda de letras tardó demasiado. Intentá nuevamente."
-        : "No se pudo cargar la letra. Intentá nuevamente."
+      navigator.onLine === false
+        ? "Sin conexión: solo están disponibles las letras guardadas."
+        : timedOut
+          ? "La búsqueda de letras tardó demasiado. Intentá nuevamente."
+          : "No se pudo cargar la letra. Intentá nuevamente."
     );
   }
 }
 
 /* =========================================================
    BÚSQUEDA BINARIA
-   Encuentra la línea activa sin recorrer toda la letra.
 ========================================================= */
 
 function findActiveLineIndex(time) {
@@ -1832,7 +1524,6 @@ function findActiveLineIndex(time) {
 
   while (low <= high) {
     const middle = (low + high) >> 1;
-
     if (parsedLines[middle].time <= time) {
       result = middle;
       low = middle + 1;
@@ -1849,9 +1540,7 @@ function findActiveLineIndex(time) {
 ========================================================= */
 
 function findActiveWordIndex(words, time) {
-  if (!Array.isArray(words) || !words.length) {
-    return -1;
-  }
+  if (!Array.isArray(words) || !words.length) return -1;
 
   let low = 0;
   let high = words.length - 1;
@@ -1859,7 +1548,6 @@ function findActiveWordIndex(words, time) {
 
   while (low <= high) {
     const middle = (low + high) >> 1;
-
     if (words[middle].start <= time) {
       result = middle;
       low = middle + 1;
@@ -1873,43 +1561,23 @@ function findActiveWordIndex(words, time) {
 
 function clearWordClasses(lineElement) {
   if (!lineElement) return;
-
   lineElement
     .querySelectorAll(".lyric-word.active, .lyric-word.played")
-    .forEach(element => {
-      element.classList.remove("active", "played");
-    });
+    .forEach(element => element.classList.remove("active", "played"));
 }
 
 function updateWordHighlight(lineElement, line, time) {
-  if (!lineElement || !line?.words?.length) {
-    return;
-  }
+  if (!lineElement || !line?.words?.length) return;
 
-  const newWordIndex = findActiveWordIndex(
-    line.words,
-    time
-  );
-
-  if (newWordIndex === activeWordIndex) {
-    return;
-  }
+  const newWordIndex = findActiveWordIndex(line.words, time);
+  if (newWordIndex === activeWordIndex) return;
 
   activeWordIndex = newWordIndex;
-
-  const wordElements =
-    lineElement.querySelectorAll(".lyric-word");
+  const wordElements = lineElement.querySelectorAll(".lyric-word");
 
   wordElements.forEach((element, index) => {
-    element.classList.toggle(
-      "active",
-      index === newWordIndex
-    );
-
-    element.classList.toggle(
-      "played",
-      index < newWordIndex
-    );
+    element.classList.toggle("active", index === newWordIndex);
+    element.classList.toggle("played", index < newWordIndex);
   });
 }
 
@@ -1920,30 +1588,21 @@ function updateWordHighlight(lineElement, line, time) {
 export function syncLyricsProgress(currentTime) {
   if (!parsedLines.length) return;
 
-  const time = Number(currentTime);
+  const rawTime = Number(currentTime);
+  if (!Number.isFinite(rawTime) || rawTime < 0) return;
 
-  if (!Number.isFinite(time) || time < 0) {
-    return;
-  }
+  const time = Math.max(0, rawTime + currentUserOffset);
 
-  // Los elementos se guardan al renderizar; solo se vuelven a buscar
-  // si el DOM cambió por fuera.
   if (lineElements.length !== parsedLines.length) {
     const container = getLyricsContainer();
-
     if (!container) return;
 
-    lineElements = [
-      ...container.querySelectorAll(".lyric-line")
-    ];
-
+    lineElements = [...container.querySelectorAll(".lyric-line")];
     if (lineElements.length !== parsedLines.length) return;
   }
 
-  // Evitar trabajo repetido si el tiempo no cambió.
   if (time === lastSyncTime) return;
 
-  // Retroceso real (seek), ignorando el ruido del reproductor.
   const movedBackwards =
     lastSyncTime >= 0 &&
     time < lastSyncTime - CONFIG.BACKWARD_JITTER;
@@ -1953,92 +1612,97 @@ export function syncLyricsProgress(currentTime) {
   const newIndex = findActiveLineIndex(time);
 
   if (newIndex !== activeLineIndex || movedBackwards) {
-    const previousElement =
-      lineElements[activeLineIndex];
-
+    const previousElement = lineElements[activeLineIndex];
     if (previousElement) {
       previousElement.classList.remove("active");
+      previousElement.removeAttribute("aria-current");
       clearWordClasses(previousElement);
+    }
+
+    if (activeLineIndex >= 0) {
+      lineElements[activeLineIndex - 1]?.classList.remove("is-near");
+      lineElements[activeLineIndex + 1]?.classList.remove("is-near");
     }
 
     activeLineIndex = newIndex;
     activeWordIndex = -1;
 
-    if (movedBackwards) {
-      lastScrollIndex = -1;
-    }
+    if (movedBackwards) lastScrollIndex = -1;
 
     const activeElement = lineElements[activeLineIndex];
-
     if (activeElement) {
       activeElement.classList.add("active");
+      activeElement.setAttribute("aria-current", "true");
+      lineElements[activeLineIndex - 1]?.classList.add("is-near");
+      lineElements[activeLineIndex + 1]?.classList.add("is-near");
 
       if (parsedLines[activeLineIndex]) {
-        updateWordHighlight(
-          activeElement,
-          parsedLines[activeLineIndex],
-          time
-        );
+        updateWordHighlight(activeElement, parsedLines[activeLineIndex], time);
       }
 
-      scrollActiveLine(
-        activeElement,
-        activeLineIndex
-      );
+      scrollActiveLine(activeElement, activeLineIndex);
     }
 
-    // Si se retrocede antes de la primera línea.
-    if (activeLineIndex < 0) {
-      lastScrollIndex = -1;
-    }
-
+    if (activeLineIndex < 0) lastScrollIndex = -1;
     return;
   }
 
-  // La línea no cambió, pero puede haber cambiado la palabra.
   if (activeLineIndex >= 0) {
-    updateWordHighlight(
-      lineElements[activeLineIndex],
-      parsedLines[activeLineIndex],
-      time
-    );
+    updateWordHighlight(lineElements[activeLineIndex], parsedLines[activeLineIndex], time);
   }
 }
 
 /* =========================================================
-   SEEK MANUAL DESDE UNA LÍNEA
+   SEEK MANUAL DESDE UNA LÍNEA (clic + teclado)
 ========================================================= */
 
+function triggerLineSeek(lineElement) {
+  const time = Number(lineElement?.dataset?.time);
+  if (!Number.isFinite(time)) return;
+
+  const targetSeconds = Math.max(0, time - currentUserOffset);
+
+  manualScrollUntil = 0;
+  clearTimeout(scrollResumeTimer);
+  scrollResumeTimer = null;
+  lastScrollIndex = -1;
+
+  window.ShunelLyricsSeek?.(targetSeconds);
+  document.dispatchEvent(new CustomEvent("shunel:lyrics-seek", { detail: { time: targetSeconds } }));
+}
+
 function bindLineSeeking(container) {
-  if (container.dataset.lineSeekingBound === "true") {
-    return;
-  }
+  if (container.dataset.lineSeekingBound === "true") return;
 
   container.dataset.lineSeekingBound = "true";
 
   container.addEventListener("click", event => {
     const target = event.target;
-
     if (!(target instanceof Element)) return;
 
-    const lineElement = target.closest(
-      ".lyric-line[data-time]"
-    );
+    const lineElement = target.closest(".lyric-line[data-time]");
+    if (lineElement) triggerLineSeek(lineElement);
+  });
 
+  container.addEventListener("keydown", event => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const lineElement = target.closest(".lyric-line[data-time]");
     if (!lineElement) return;
 
-    const time = Number(lineElement.dataset.time);
-
-    if (!Number.isFinite(time)) return;
-
-    // Tocar una línea para saltar no debe bloquear el auto-scroll.
-    manualScrollUntil = 0;
-    clearTimeout(scrollResumeTimer);
-    scrollResumeTimer = null;
-    lastScrollIndex = -1;
-
-    // El player expone seekTo globalmente desde app.js.
-    window.ShunelLyricsSeek?.(time);
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      triggerLineSeek(lineElement);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const idx = lineElements.indexOf(lineElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      let nextIdx = idx + step;
+      while (nextIdx >= 0 && nextIdx < lineElements.length && lineElements[nextIdx].classList.contains("lyric-gap")) {
+        nextIdx += step;
+      }
+      lineElements[nextIdx]?.focus?.();
+    }
   });
 }
 
@@ -2048,12 +1712,10 @@ function bindLineSeeking(container) {
 
 export function clearLyrics() {
   cancelCurrentRequest();
-
   currentRequestId++;
-
   resetLyrics();
-
   currentTrackKey = "";
+  currentUserOffset = 0;
 
   const container = getLyricsContainer();
   const titleEl = getLyricsTitle();
@@ -2061,25 +1723,19 @@ export function clearLyrics() {
 
   if (container) {
     container.replaceChildren();
-
     container.dataset.lyricsSource = "";
     container.dataset.lyricsSynced = "false";
     container.dataset.lyricsType = "";
     container.dataset.lyricsLanguage = "";
-
+    container.dataset.lyricsIntroOffset = "0";
+    container.dataset.lyricsUserOffset = "0";
     container.scrollTop = 0;
   }
 
-  if (titleEl) {
-    titleEl.textContent = "Sincronizada";
-  }
+  if (titleEl) titleEl.textContent = "Sincronizada";
+  if (subtitle) subtitle.textContent = "";
 
-  if (subtitle) {
-    subtitle.textContent = "";
-  }
-
-  window.ShunelLyricsStudio
-    ?.refreshLyrics?.();
+  window.ShunelLyricsStudio?.refreshLyrics?.();
 }
 
 /* =========================================================
@@ -2088,14 +1744,15 @@ export function clearLyrics() {
 
 export function getLyricsDiagnostics() {
   return {
-    version: "3.1",
+    version: "3.2",
     lineCount: parsedLines.length,
     activeLineIndex,
     activeWordIndex,
     synchronized: parsedLines.length > 0,
-    wordSynchronized: parsedLines.some(
-      line => line.words?.length > 0
-    ),
+    wordSynchronized: parsedLines.some(line => line.words?.length > 0),
+    instrumental: Boolean(currentLyricsData?.instrumental),
+    introOffsetSeconds: Number(currentLyricsData?.introOffsetSeconds || 0),
+    userOffsetSeconds: currentUserOffset,
     source: currentLyricsData?.source || null,
     metadata: { ...currentMetadata },
     cacheSize: lyricsCache.size,
@@ -2108,11 +1765,9 @@ export function getLyricsDiagnostics() {
 ========================================================= */
 
 function initializeLyricsEngine() {
-  // Limpia las letras guardadas por versiones anteriores (rotas).
   purgeLegacyCache();
 
   const container = getLyricsContainer();
-
   if (!container) return;
 
   bindManualScrollDetection(container);
@@ -2120,11 +1775,7 @@ function initializeLyricsEngine() {
 }
 
 if (document.readyState === "loading") {
-  document.addEventListener(
-    "DOMContentLoaded",
-    initializeLyricsEngine,
-    { once: true }
-  );
+  document.addEventListener("DOMContentLoaded", initializeLyricsEngine, { once: true });
 } else {
   initializeLyricsEngine();
 }

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!--
   // =====================================================================
-  // SHUNEL · index.html (auditado y refactorizado)
+  // SHUNEL · index.html (auditado, refactorizado y conectado al repo)
   // PWA musical en español orientada a Costa Rica:
   // YouTube IFrame API + Top 50 Spotify CR + letras sincronizadas +
   // biblioteca / favoritos / historial / cola guardados en el navegador.
@@ -65,7 +65,7 @@
 
   <!-- // ================================================================
        // 4. RENDIMIENTO: conexiones anticipadas + precarga de módulos
-       // (solo dominios que la app usa de verdad)
+       // (grafo completo de módulos ES importados por app.js)
        // ================================================================ -->
   <link rel="preconnect" href="https://www.youtube.com">
   <link rel="preconnect" href="https://i.ytimg.com">
@@ -77,6 +77,14 @@
   <link rel="modulepreload" href="/js/storage.js">
   <link rel="modulepreload" href="/js/search.js">
   <link rel="modulepreload" href="/js/charts.js">
+  <link rel="modulepreload" href="/js/lyrics.js">
+  <link rel="modulepreload" href="/js/artwork.js">
+  <link rel="modulepreload" href="/js/mods.js">
+  <link rel="modulepreload" href="/js/radio.js">
+  <link rel="modulepreload" href="/js/recommendations.js">
+  <link rel="modulepreload" href="/js/discovery.js">
+  <link rel="modulepreload" href="/js/ai.js">
+  <link rel="modulepreload" href="/js/brain.js">
 
   <!-- // ================================================================
        // 5. ARRANQUE TEMPRANO (antes del CSS para evitar parpadeos)
@@ -120,15 +128,14 @@
 
   <!-- // ================================================================
        // 6. HOJAS DE ESTILO (mismo orden que antes: la cascada no cambia)
+       // Nota: notion.css en /css es Motion System v3.0 y se omite porque
+       // animations.css ya incluye Motion System v5.0 sobre las mismas clases.
        // ================================================================ -->
   <link rel="stylesheet" href="/css/style.css">
   <link rel="stylesheet" href="/css/components.css">
   <link rel="stylesheet" href="/css/player.css">
   <link rel="stylesheet" href="/css/animations.css">
   <link rel="stylesheet" href="/css/lyrics.css">
-  <!-- // OJO: mods.css y mods-layout-fix.css NO están en el repo público
-       // (GitHub Diamond15tt/Shunel). Súbelos o borra estas 2 líneas,
-       // si no, Safari hace 2 peticiones 404 en cada carga. -->
   <link rel="stylesheet" href="/css/mods.css">
   <link rel="stylesheet" href="/css/mods-layout-fix.css">
   <!-- // Módulos adicionales (app.js también los asegura con ensureStylesheet) -->
@@ -504,7 +511,7 @@
       }
       body { background: #ffffff !important; color: #000000 !important; }
     }
-  
+
     /* // Lyrics Studio: el botón flotante se oculta cuando el reproductor
        // completo o el panel de apariencia están abiertos (evita que tape
        // la barra de progreso y el botón de favorito). */
@@ -664,7 +671,6 @@
 
     </svg>
 
-
     <!-- // ==============================================================
          // 11. HEADER
          // ============================================================== -->
@@ -687,7 +693,6 @@
       </button>
 
     </header>
-
 
     <!-- // ==============================================================
          // 12. CONTENIDO PRINCIPAL
@@ -782,7 +787,6 @@
 
       </section>
 
-
       <!-- // ------------------------------------------------------------
            // 12.2 VISTA: BUSCAR
            // ------------------------------------------------------------ -->
@@ -844,7 +848,6 @@
 
       </section>
 
-
       <!-- // ------------------------------------------------------------
            // 12.3 VISTA: BIBLIOTECA
            // ------------------------------------------------------------ -->
@@ -878,7 +881,6 @@
 
       </section>
 
-
       <!-- // ------------------------------------------------------------
            // 12.4 VISTA: HISTORIAL
            // ------------------------------------------------------------ -->
@@ -893,7 +895,6 @@
         <div class="track-list" id="historyList" role="group" aria-labelledby="historyTitle"></div>
 
       </section>
-
 
       <!-- // ------------------------------------------------------------
            // 12.5 VISTA: LETRAS (lyrics.js + lyrics-studio.js)
@@ -912,7 +913,6 @@
         </div>
 
       </section>
-
 
       <!-- // ------------------------------------------------------------
            // 12.6 ESCENARIO DE YOUTUBE (player.js reemplaza #youtubePlayerHost por el iframe)
@@ -935,7 +935,6 @@
 
       </section>
 
-
       <!-- // Pie de página -->
       <footer class="footer">
         <span translate="no">SHUNEL</span>
@@ -943,7 +942,6 @@
       </footer>
 
     </main>
-
 
     <!-- // ==============================================================
          // 13. MINI REPRODUCTOR (dock)
@@ -1008,7 +1006,6 @@
       </div>
 
     </section>
-
 
     <!-- // ==============================================================
          // 14. REPRODUCTOR EXPANDIDO (ui.toggleFullPlayer maneja inert/aria-hidden)
@@ -1091,7 +1088,6 @@
 
     </section>
 
-
     <!-- // ==============================================================
          // 15. NAVEGACIÓN INFERIOR
          // ============================================================== -->
@@ -1127,7 +1123,6 @@
 
     </nav>
 
-
     <!-- // ==============================================================
          // 16. PANEL DE COLA (ui.toggleQueue maneja inert/aria-hidden)
          // ============================================================== -->
@@ -1149,14 +1144,12 @@
 
     </aside>
 
-
     <!-- // ==============================================================
          // 17. TOAST (mensajes cortos de ui.toastMessage)
          // ============================================================== -->
     <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   </div>
-
 
   <!-- // ================================================================
        // 18. HOJA DE APARIENCIA Y DATOS (nuevo, no depende de app.js)
@@ -1218,7 +1211,6 @@
 
     </form>
   </dialog>
-
 
   <!-- // ================================================================
        // 19. SCRIPT BASE (clásico): viewport, conexión, año, saludo, atajos
@@ -1298,22 +1290,20 @@
     })();
   </script>
 
-
   <!-- // ================================================================
        // 20. APP PRINCIPAL
-       // Corregido: antes decía "<<script" (se pintaba un "<" suelto).
-       // lyrics-studio.js va primero porque antes también se ejecutaba
-       // antes que app.js (script clásico vs. módulo diferido).
+       // lyrics-studio.js va primero porque es script clásico y se ejecuta
+       // antes que app.js (módulo diferido).
        // ================================================================ -->
   <script src="/js/lyrics-studio.js"></script>
   <script type="module" src="/js/app.js"></script>
 
-
   <!-- // ================================================================
-       // 21. MEJORAS (módulo): no duplica nada de app.js / ui.js
+       // 21. MEJORAS Y CONEXIÓN CON EL REPO (módulo)
        // - Media Session, inert, play-request y Top 50 YA los maneja app.js
        // - Aquí: cola aria, título, estados de YouTube, visualizador,
-       //   acento, respaldo de datos y aviso si el Top 50 no carga
+       //   acento + mods.js, shortcuts de manifest.json, eventos de radio.js,
+       //   respaldo de datos y aviso si el Top 50 no carga
        // - Todo listener cuelga de un AbortController y los observers
        //   se desconectan en pagehide (sin fugas de memoria)
        // ================================================================ -->
@@ -1368,6 +1358,24 @@
     // // Se observan solo las 5 vistas (no todo <main>) para no disparar con cada fila de canción
     for (const view of document.querySelectorAll(".view")) observe(view, syncTitle, { attributes: true, attributeFilter: ["class"] });
 
+    // // ---------- 21.2b Accesos directos de manifest.json (?view=search / ?view=library) ----------
+    // // app.js inicia siempre en "home"; aquí se aplica ?view= y ?filter= después del montaje.
+    const urlParams = new URLSearchParams(location.search);
+    const initialView = urlParams.get("view");
+    const initialFilter = urlParams.get("filter");
+    if (initialView && initialView !== "home" && initialView in VIEW_TITLES) {
+      requestAnimationFrame(() => {
+        const trigger = document.querySelector(`[data-view="${CSS.escape(initialView)}"]`);
+        if (trigger) trigger.click();
+        if (initialView === "search") {
+          requestAnimationFrame(() => $("#searchInput")?.focus());
+        } else if (initialView === "library" && initialFilter) {
+          const filterBtn = document.querySelector(`[data-library-filter="${CSS.escape(initialFilter)}"]`);
+          if (filterBtn) filterBtn.click();
+        }
+      });
+    }
+
     // // ---------- 21.3 Estados del reproductor de YouTube ----------
     const frameWrap = $(".youtube-frame-wrap");
     const disclaimer = $("#playerDisclaimer");
@@ -1413,8 +1421,7 @@
     }, 15000);
 
     // // ---------- 21.4 Top 50: aviso de respaldo (sin inicializar dos veces) ----------
-    // // Antes había un segundo initCostaRicaTop50() aquí que competía con app.js.
-    // // Ahora solo se muestra un enlace a Kworb si app.js no logra montarlo.
+    // // Muestra un enlace a Kworb si app.js no logra montar el ranking.
     const top50 = $("#spotifyCostaRicaTop50");
     const top50Timeout = setTimeout(() => {
       if (!top50 || top50.querySelector(".shunel-chart__heading")) return;
@@ -1430,7 +1437,7 @@
       fallback.append(link, ".");
     }, 12000);
 
-    // // ---------- 21.5 Color de acento ----------
+    // // ---------- 21.5 Color de acento + sincronización con mods.js ----------
     const DEFAULT_ACCENT = "#ffffff";
     const ACCENT_KEY = "shunel_accent_v1";
     function onAccentFor(hex) {
@@ -1449,6 +1456,18 @@
       if (custom) custom.value = value;
       visualizer.refreshColor();
     }
+    // // Cuando mods.js activa/desactiva un mod (data-shunel-mod), recalcula --shunel-on-accent y el visualizador
+    observe(root, () => {
+      if (root.dataset.shunelMod) {
+        const modAccent = getComputedStyle(root).getPropertyValue("--shunel-accent").trim();
+        if (/^#[0-9a-f]{6}$/i.test(modAccent)) {
+          root.style.setProperty("--shunel-on-accent", onAccentFor(modAccent));
+        }
+      } else {
+        applyAccent(readStore(ACCENT_KEY, DEFAULT_ACCENT), false);
+      }
+      visualizer.refreshColor();
+    }, { attributes: true, attributeFilter: ["data-shunel-mod"] });
 
     // // ---------- 21.6 Visualizador <canvas> ----------
     // // YouTube corre en un iframe de otro origen: la Web Audio API no puede
@@ -1578,7 +1597,9 @@
 
     function openSheet() {
       if (!sheet) return;
-      applyAccent(readStore(ACCENT_KEY, DEFAULT_ACCENT), false);
+      if (!root.dataset.shunelMod) {
+        applyAccent(readStore(ACCENT_KEY, DEFAULT_ACCENT), false);
+      }
       const toggle = $("#visualizerToggle");
       if (toggle) toggle.checked = visualizer.enabled;
       refreshStorageStatus();
@@ -1674,10 +1695,9 @@
       }
     }, { signal });
 
-    // // ---------- 21.9b Puente CSS para player.css y lyrics.css ----------
+    // // ---------- 21.9b Puente CSS para player.css, lyrics.css y radio.js ----------
     // // --progress: porcentaje de avance para pintar la barra rellena con el acento.
-    // // ui.js actualiza aria-valuetext en cada avance, así que se observa ese atributo
-    // // (sin bucles rAF ni sondeos).
+    // // ui.js actualiza aria-valuetext en cada avance, así que se observa ese atributo.
     function paintProgress(input) {
       const max = Number(input.max) || 0;
       const value = Number(input.value) || 0;
@@ -1701,6 +1721,10 @@
     }
     mirrorSongColor();
     observe(fullPlayerEl, mirrorSongColor, { attributes: true, attributeFilter: ["style"] });
+
+    // // Estado de radio en <html> (eventos emitidos por js/radio.js)
+    document.addEventListener("shunel:radio-started", () => root.classList.add("is-radio"), { signal });
+    document.addEventListener("shunel:radio-stopped", () => root.classList.remove("is-radio"), { signal });
 
     // // ---------- 21.10 Limpieza (sin fugas) ----------
     // // pagehide en vez de unload: compatible con el bfcache de Safari
