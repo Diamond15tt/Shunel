@@ -502,7 +502,7 @@
 
   .full-player-art[data-yt-thumb="1"],
   #fullPlayerThumbnail[data-yt-thumb="1"] {
-    --shunel-art-crop-scale: 1.34;
+    --shunel-art-crop-scale: 1.22;
   }
 
   /* Glass: no altera el posicionamiento del elemento */

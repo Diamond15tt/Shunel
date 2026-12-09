@@ -282,10 +282,50 @@ try {
 
 let artworkColorRequest = 0;
 
-function applySongColor(color) {
+let showRemainingTime = false;
+
+function applySongColor(color, secondary = "") {
   const fullPlayer = document.getElementById("fullPlayer");
-  if (fullPlayer) fullPlayer.style.setProperty("--song-color", color);
+  if (fullPlayer) {
+    fullPlayer.style.setProperty("--song-color", color);
+    if (secondary) fullPlayer.style.setProperty("--shunel-song-secondary", secondary);
+  }
   document.documentElement.style.setProperty("--song-color", color);
+  if (secondary) document.documentElement.style.setProperty("--shunel-song-secondary", secondary);
+}
+
+function toReadableTitleCase(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return "";
+  const letters = raw.replace(/[^a-zA-ZÁÉÍÓÚÜÑáéíóúüñ]/g, "");
+  const uppers = raw.replace(/[^A-ZÁÉÍÓÚÜÑ]/g, "");
+  if (letters.length > 4 && uppers.length / letters.length > 0.65) {
+    const minor = new Set(["de", "del", "la", "el", "en", "y", "a", "con", "por", "para", "sin", "the", "of", "in", "on", "to"]);
+    return raw
+      .toLowerCase()
+      .split(/\s+/)
+      .map((w, idx) => (idx > 0 && minor.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(" ");
+  }
+  return raw;
+}
+
+function polishFullPlayerMetadata(track) {
+  if (!track) return;
+  const artistRaw = cleanArtist(getArtist(track)) || getArtist(track);
+  let titleRaw = cleanTitle(track.title || track.name || "") || track.title || "Nada sonando";
+  // Quita prefijo redundante "Artista - " si ya se muestra el artista abajo
+  const escapedArtist = artistRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (escapedArtist) {
+    titleRaw = titleRaw.replace(new RegExp(`^${escapedArtist}\\s*[-–—|:]\\s*`, "i"), "").trim();
+  }
+  const displayTitle = toReadableTitleCase(titleRaw) || titleRaw;
+  const fullTitle = document.getElementById("fullPlayerTitle");
+  if (fullTitle) fullTitle.textContent = displayTitle;
+  const fullChannel = document.getElementById("fullPlayerChannel");
+  if (fullChannel) {
+    fullChannel.textContent = track.album ? `${artistRaw} · ${track.album}` : artistRaw;
+  }
 }
 
 function syncThumbnailCropFlag(url) {
@@ -299,12 +339,13 @@ function extractVibrantColorFromImage(image) {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) throw new Error("Canvas no disponible");
-  canvas.width = 32;
-  canvas.height = 32;
-  context.drawImage(image, 0, 0, 32, 32);
-  const pixels = context.getImageData(0, 0, 32, 32).data;
+  canvas.width = 48;
+  canvas.height = 48;
+  context.drawImage(image, 0, 0, 48, 48);
+  const pixels = context.getImageData(0, 0, 48, 48).data;
 
   let weightedR = 0, weightedG = 0, weightedB = 0, totalWeight = 0;
+  let peakR = 0, peakG = 0, peakB = 0, peakScore = 0;
   let fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackCount = 0;
 
   for (let i = 0; i < pixels.length; i += 4) {
@@ -315,11 +356,17 @@ function extractVibrantColorFromImage(image) {
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    if (max < 22 || min > 238) continue;
+    if (max < 28 || min > 236) continue;
 
     const saturation = max === 0 ? 0 : (max - min) / max;
-    const lumaWeight = 1 - Math.abs(luma - 0.48) * 1.1;
-    const weight = Math.max(0.15, saturation * 2.8 + Math.max(0, lumaWeight));
+    const lumaWeight = 1 - Math.abs(luma - 0.5) * 1.15;
+    // Prioriza píxeles saturados (ideal para portadas oscuras con un detalle vivo en el centro)
+    const weight = Math.max(0.1, Math.pow(saturation, 1.6) * 4.5 + Math.max(0, lumaWeight) * 0.6);
+
+    if (saturation > 0.22 && weight > peakScore) {
+      peakScore = weight;
+      peakR = r; peakG = g; peakB = b;
+    }
 
     weightedR += r * weight;
     weightedG += g * weight;
@@ -332,13 +379,26 @@ function extractVibrantColorFromImage(image) {
   let useG = totalWeight ? weightedG / totalWeight : fallbackG / fallbackCount;
   let useB = totalWeight ? weightedB / totalWeight : fallbackB / fallbackCount;
 
-  // Ajuste tipo Spotify: mantiene saturación pero evita fondos cegadores
+  // Si el promedio salió muy gris pero hay un punto focal vivo, mezcla hacia ese color
+  const useSat = (Math.max(useR, useG, useB) - Math.min(useR, useG, useB)) / (Math.max(useR, useG, useB) || 1);
+  if (peakScore > 0 && useSat < 0.24) {
+    useR = useR * 0.35 + peakR * 0.65;
+    useG = useG * 0.35 + peakG * 0.65;
+    useB = useB * 0.35 + peakB * 0.65;
+  }
+
   const avg = (useR + useG + useB) / 3;
-  const scale = avg > 175 ? 0.62 : avg > 130 ? 0.78 : avg < 45 ? 1.25 : 0.94;
+  const scale = avg > 175 ? 0.62 : avg > 130 ? 0.78 : avg < 45 ? 1.32 : 0.94;
   useR = Math.min(235, Math.round(useR * scale));
   useG = Math.min(235, Math.round(useG * scale));
   useB = Math.min(235, Math.round(useB * scale));
-  return `rgb(${useR}, ${useG}, ${useB})`;
+  const secR = Math.max(12, Math.round(useR * 0.55));
+  const secG = Math.max(12, Math.round(useG * 0.55));
+  const secB = Math.max(12, Math.round(useB * 0.55));
+  return {
+    primary: `rgb(${useR}, ${useG}, ${useB})`,
+    secondary: `rgb(${secR}, ${secG}, ${secB})`
+  };
 }
 
 async function setFullPlayerBackground(track) {
@@ -354,7 +414,9 @@ async function setFullPlayerBackground(track) {
   }
 
   if (artworkColorCache.has(artUrl)) {
-    applySongColor(artworkColorCache.get(artUrl));
+    const cached = artworkColorCache.get(artUrl);
+    if (typeof cached === "string") applySongColor(cached);
+    else applySongColor(cached.primary, cached.secondary);
     return;
   }
 
@@ -384,10 +446,10 @@ async function setFullPlayerBackground(track) {
     });
 
     if (requestId !== artworkColorRequest) return;
-    const color = extractVibrantColorFromImage(image);
+    const colors = extractVibrantColorFromImage(image);
     if (artworkColorCache.size > 40) artworkColorCache.clear();
-    artworkColorCache.set(artUrl, color);
-    applySongColor(color);
+    artworkColorCache.set(artUrl, colors);
+    applySongColor(colors.primary, colors.secondary);
   } catch {
     if (requestId === artworkColorRequest) applySongColor("#242424");
   } finally {
@@ -643,6 +705,23 @@ function updateQueueUIExtras(items) {
   const title = document.getElementById("queueTitle");
   if (title) {
     title.textContent = items.length ? `Tu cola (${items.length})` : "Tu cola";
+  }
+  const fullQueueBtn = document.querySelector("#fullQueueToggle span");
+  if (fullQueueBtn) {
+    fullQueueBtn.textContent = items.length ? `Cola · ${items.length}` : "Cola";
+  }
+  const upNextChip = document.getElementById("fullUpNextChip");
+  const upNextTitle = document.getElementById("fullUpNextTitle");
+  const upNextArt = document.getElementById("fullUpNextArt");
+  if (upNextChip && upNextTitle) {
+    const nextItem = items[0];
+    if (nextItem) {
+      upNextTitle.textContent = toReadableTitleCase(cleanTitle(nextItem.title || "") || nextItem.title || "Siguiente");
+      if (upNextArt) upNextArt.src = getTrackArtwork(nextItem);
+      upNextChip.hidden = false;
+    } else {
+      upNextChip.hidden = true;
+    }
   }
 
   const panel = document.getElementById("queuePanel");
@@ -905,6 +984,7 @@ function selectAndPlayTrack(inputTrack, options = {}) {
   queue.setCurrent(track);
   library.addHistory(track);
   ui.setCurrentTrack(track, library.isFavorite(track.videoId));
+  polishFullPlayerMetadata(track);
   setFullPlayerBackground(track);
   applyArtwork(track, getTrackArtwork(track));
 
@@ -1349,6 +1429,7 @@ function restoreSession() {
     playback.pendingResume = true;
     playback.resumeAt = Number(data.position) || 0;
     ui.setCurrentTrack(track, library.isFavorite(track.videoId));
+    polishFullPlayerMetadata(track);
     ui.setProgress(playback.resumeAt, 0);
     setFullPlayerBackground(track);
     applyArtwork(track, getTrackArtwork(track));
@@ -1869,6 +1950,22 @@ function syncControlChips() {
 
   const extendBtn = document.getElementById("shunelSleepExtend");
   if (extendBtn) extendBtn.hidden = typeof sleep.mode !== "number";
+
+  const fullShuffle = document.getElementById("fullShuffleButton");
+  if (fullShuffle) {
+    const on = isShuffleOn();
+    fullShuffle.classList.toggle("active", on);
+    fullShuffle.setAttribute("aria-pressed", String(on));
+  }
+  const fullRepeat = document.getElementById("fullRepeatButton");
+  if (fullRepeat) {
+    const mode = queue.getRepeatMode();
+    const active = mode !== "off";
+    fullRepeat.classList.toggle("active", active);
+    fullRepeat.dataset.repeatMode = mode;
+    fullRepeat.setAttribute("aria-pressed", String(active));
+    fullRepeat.setAttribute("aria-label", REPEAT_LABEL[mode] || "Repetir");
+  }
 }
 
 function renderRadioTracks(tracks, artist = "Radio Shunel") {
@@ -2505,9 +2602,21 @@ function bindFullPlayerEvents() {
     ui.toastMessage("Abriendo en YouTube para usar imagen en imagen.");
   });
 
+  document.getElementById("fullShuffleButton")?.addEventListener("click", toggleShuffle);
+  document.getElementById("fullRepeatButton")?.addEventListener("click", cycleRepeat);
   document.getElementById("fullPlayButton")?.addEventListener("click", togglePlayback);
   document.getElementById("fullPreviousButton")?.addEventListener("click", playPrevious);
   document.getElementById("fullNextButton")?.addEventListener("click", () => playNext());
+  document.getElementById("fullUpNextChip")?.addEventListener("click", () => playNext({ reason: "switch" }));
+  document.getElementById("fullDuration")?.addEventListener("click", () => {
+    showRemainingTime = !showRemainingTime;
+    const pos = playback.pendingResume ? playback.resumeAt : getPosition();
+    const dur = playback.lastDuration || getDuration();
+    const el = document.getElementById("fullDuration");
+    if (el && dur > 0) {
+      el.textContent = showRemainingTime ? `-${formatTime(Math.max(0, dur - pos))}` : formatTime(dur);
+    }
+  });
   document.getElementById("fullPlayerFavorite")?.addEventListener("click", () => {
     if (currentTrack) toggleFavorite(currentTrack);
   });
@@ -2713,6 +2822,14 @@ function progressTick() {
   if (duration > 0) playback.lastDuration = duration;
   if (!document.hidden) {
     ui.setProgress(current, duration);
+    const fullBar = document.getElementById("fullProgressBar");
+    if (fullBar && duration > 0) {
+      fullBar.style.setProperty("--progress-pct", `${Math.min(100, Math.max(0, (current / duration) * 100)).toFixed(2)}%`);
+    }
+    if (showRemainingTime && duration > 0) {
+      const durEl = document.getElementById("fullDuration");
+      if (durEl) durEl.textContent = `-${formatTime(Math.max(0, duration - current))}`;
+    }
     syncLyricsProgress(current);
   }
   const t = performance.now();
