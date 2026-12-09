@@ -309,6 +309,15 @@
     #spotifyCostaRicaTop50 .top50-fallback a { color: inherit; text-underline-offset: 3px; }
 
     /* // ---------- 8.8 Escenario de YouTube: estados de carga / error ---------- */
+    .youtube-stage {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0.001;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
     .youtube-frame-wrap[data-state="loading"] {
       background:
         linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.05) 50%, transparent 70%) 0 0 / 200% 100%,
@@ -1295,10 +1304,28 @@
        // lyrics-studio.js va primero porque es script clásico y se ejecuta
        // antes que app.js (módulo diferido).
        // ================================================================ -->
-       
   <script src="/js/lyrics-studio.js"></script>
-  <script type="module" src="/js/app.js">
-        // // Diagnóstico + apertura garantizada de #fullPlayer en iOS
+  <script type="module" src="/js/app.js"></script>
+
+  <!-- // ================================================================
+       // 21. MEJORAS Y CONEXIÓN CON EL REPO (módulo)
+       // - Media Session, inert, play-request y Top 50 YA los maneja app.js
+       // - Aquí: cola aria, título, estados de YouTube, visualizador,
+       //   acento + mods.js, shortcuts de manifest.json, eventos de radio.js,
+       //   respaldo de datos y aviso si el Top 50 no carga
+       // - Todo listener cuelga de un AbortController y los observers
+       //   se desconectan en pagehide (sin fugas de memoria)
+       // ================================================================ -->
+  <script type="module">
+    // // ---------- 21.0 Utilidades ----------
+    const $ = (selector, scope = document) => scope.querySelector(selector);
+    const root = document.documentElement;
+    const lifecycle = new AbortController();
+    const { signal } = lifecycle;
+    const observers = [];
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+    // // ---------- 21.0b Apertura garantizada de #fullPlayer ----------
     const fpEl = document.getElementById("fullPlayer");
     const dockEl = document.getElementById("playerDock");
     if (fpEl && fpEl.parentElement !== document.body) {
@@ -1348,38 +1375,11 @@
       if (now - lastForceTap < 300) return;
       lastForceTap = now;
 
-      if (target instanceof Element && !target.closest("#playerDock")) {
-        const toast = document.getElementById("toast");
-        if (toast) {
-          toast.textContent = `Tap interceptado por: ${target.tagName.toLowerCase()}#${target.id}.${target.className}`;
-          toast.classList.add("show", "visible");
-        }
-      }
       forceOpenFP();
     };
 
     document.addEventListener("touchend", handleTapByCoords, { capture: true, passive: true, signal });
     document.addEventListener("click", handleTapByCoords, { capture: true, signal });
-
-  </script>
-
-  <!-- // ================================================================
-       // 21. MEJORAS Y CONEXIÓN CON EL REPO (módulo)
-       // - Media Session, inert, play-request y Top 50 YA los maneja app.js
-       // - Aquí: cola aria, título, estados de YouTube, visualizador,
-       //   acento + mods.js, shortcuts de manifest.json, eventos de radio.js,
-       //   respaldo de datos y aviso si el Top 50 no carga
-       // - Todo listener cuelga de un AbortController y los observers
-       //   se desconectan en pagehide (sin fugas de memoria)
-       // ================================================================ -->
-  <script type="module">
-    // // ---------- 21.0 Utilidades ----------
-    const $ = (selector, scope = document) => scope.querySelector(selector);
-    const root = document.documentElement;
-    const lifecycle = new AbortController();
-    const { signal } = lifecycle;
-    const observers = [];
-    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
     function observe(target, callback, options) {
       if (!target || !("MutationObserver" in window)) return null;

@@ -2301,14 +2301,51 @@ function bindModEvents() {
    23. REPRODUCTOR, GESTOS TÁCTILES, COMPARTIR Y CONTROLES
    ========================================================================= */
 
-function syncFullPlayerDOM(open) {
+function ensureFullPlayerRoot() {
   const fullPlayer = document.getElementById("fullPlayer");
+  if (fullPlayer && fullPlayer.parentElement !== document.body) {
+    document.body.appendChild(fullPlayer);
+  }
+  return fullPlayer;
+}
+
+function hideYouTubeStageFromFlow() {
+  const ytStage = document.getElementById("youtubeStage");
+  if (!ytStage) return;
+  ytStage.style.position = "fixed";
+  ytStage.style.width = "1px";
+  ytStage.style.height = "1px";
+  ytStage.style.opacity = "0.001";
+  ytStage.style.pointerEvents = "none";
+  ytStage.style.overflow = "hidden";
+}
+
+function syncFullPlayerDOM(open) {
+  const fullPlayer = ensureFullPlayerRoot();
   if (!fullPlayer) return;
   fullPlayer.classList.toggle("active", open);
   fullPlayer.setAttribute("aria-hidden", String(!open));
   if ("inert" in fullPlayer) fullPlayer.inert = !open;
   document.body.classList.toggle("full-player-open", open);
   if (ui.state) ui.state.fullPlayerOpen = open;
+
+  if (open) {
+    fullPlayer.style.setProperty("position", "fixed", "important");
+    fullPlayer.style.setProperty("inset", "0", "important");
+    fullPlayer.style.setProperty("opacity", "1", "important");
+    fullPlayer.style.setProperty("visibility", "visible", "important");
+    fullPlayer.style.setProperty("pointer-events", "auto", "important");
+    fullPlayer.style.setProperty("transform", "none", "important");
+    fullPlayer.style.setProperty("z-index", "9999", "important");
+  } else {
+    fullPlayer.style.removeProperty("position");
+    fullPlayer.style.removeProperty("inset");
+    fullPlayer.style.removeProperty("opacity");
+    fullPlayer.style.removeProperty("visibility");
+    fullPlayer.style.removeProperty("pointer-events");
+    fullPlayer.style.removeProperty("transform");
+    fullPlayer.style.removeProperty("z-index");
+  }
 }
 
 function openFullPlayer() {
@@ -2445,6 +2482,8 @@ function bindControlChips() {
 }
 
 function bindPlayerEvents() {
+  ensureFullPlayerRoot();
+
   ui.elements.playButton?.addEventListener("click", togglePlayback);
   ui.elements.nextButton?.addEventListener("click", () => playNext());
   ui.elements.previousButton?.addEventListener("click", playPrevious);
@@ -2465,16 +2504,18 @@ function bindPlayerEvents() {
   const dock = ui.elements.playerDock || document.getElementById("playerDock");
   const nowPlaying = dock?.querySelector(".now-playing");
 
+  const isDockControl = target =>
+    target instanceof Element &&
+    Boolean(target.closest("button, input, a, select, textarea, [role='button']"));
+
   const handleDockActivate = event => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    if (target.closest("button, input, a, select, textarea, [role='button']")) {
-      return;
-    }
+    if (isDockControl(event.target)) return;
     openFullPlayer();
   };
 
-  dock?.addEventListener("click", handleDockActivate);
+  // capture: true evita que algún hijo intercepte el clic antes de abrir #fullPlayer
+  dock?.addEventListener("click", handleDockActivate, { capture: true });
+  nowPlaying?.addEventListener("click", handleDockActivate);
 
   if (nowPlaying) {
     let tapStartX = 0;
@@ -2489,11 +2530,8 @@ function bindPlayerEvents() {
       if (event.changedTouches.length !== 1) return;
       const dx = Math.abs(event.changedTouches[0].clientX - tapStartX);
       const dy = Math.abs(event.changedTouches[0].clientY - tapStartY);
-      if (dx < 12 && dy < 12) {
-        const target = event.target;
-        if (target instanceof Element && !target.closest("button, input, a")) {
-          openFullPlayer();
-        }
+      if (dx < 12 && dy < 12 && !isDockControl(event.target)) {
+        openFullPlayer();
       }
     }, { passive: true });
   }
@@ -2760,6 +2798,7 @@ function handleEnded() {
 }
 
 function initializePlayer() {
+  hideYouTubeStageFromFlow();
   if (player) return;
   let savedVolume = Number(ui.elements.volumeBar?.value ?? 75);
   try {
