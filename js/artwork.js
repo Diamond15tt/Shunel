@@ -1,6 +1,5 @@
-
 /* =========================================================
-   SHUNEL — ARTWORK ENGINE v5.0
+   SHUNEL — ARTWORK ENGINE v5.1
    Frontend ES Module
    iOS Safari / PWA
 
@@ -8,7 +7,7 @@
    - Mods del usuario
    - MusicBrainz / Cover Art Archive
    - iTunes Search API
-   - Deezer Artist API
+   - Deezer Artist API (JSONP nativo)
    - YouTube thumbnail
    - Fallback local
 
@@ -26,11 +25,6 @@
    - destroyArtwork
    - initArtwork
    - getArtworkState
-
-   Nota:
-   Los cambios visuales que requieren CSS o HTML no se
-   simulan desde JavaScript. Este motor se encarga de la
-   lógica, las imágenes, las peticiones y el estado.
    ========================================================= */
 
 import { getTrackMetadata } from './metadata.js';
@@ -44,35 +38,27 @@ import {
    CONFIGURACIÓN
    ========================================================= */
 
-const VERSION = '5.0';
+const VERSION = '5.1';
 
 const FALLBACK_ARTWORK = '/assets/logo.png';
 
 const ARTIST_CACHE_KEY = 'shunel_artist_artwork_v5';
+const LEGACY_ARTIST_CACHE_KEY = 'shunel_artist_artwork_v4';
 
-const LEGACY_ARTIST_CACHE_KEY =
-  'shunel_artist_artwork_v4';
-
-const ARTIST_CACHE_TTL =
-  10 * 24 * 60 * 60 * 1000;
-
+const ARTIST_CACHE_TTL = 10 * 24 * 60 * 60 * 1000;
 const ARTIST_CACHE_LIMIT = 90;
+const ARTIST_CACHE_WRITE_DELAY = 800;
 
 const COLOR_CACHE_LIMIT = 100;
+const RESOLVED_CACHE_LIMIT = 80;
 
 const ARTWORK_TIMEOUT = 6500;
-
 const METADATA_TIMEOUT = 8000;
-
 const COLOR_TIMEOUT = 900;
-
 const IMAGE_TIMEOUT = 6500;
 
-const ITUNES_ENDPOINT =
-  'https://itunes.apple.com/search';
-
-const DEEZER_ENDPOINT =
-  'https://proxy.cors.dev/https://api.deezer.com';
+const ITUNES_ENDPOINT = 'https://itunes.apple.com/search';
+const DEEZER_API_ORIGIN = 'https://api.deezer.com';
 
 const IMAGE_SOURCE_PRIORITY = Object.freeze({
   mod: 100,
@@ -88,27 +74,22 @@ const SOURCE_REGISTRY = Object.freeze({
     priority: 100,
     label: 'Mod personalizado'
   },
-
   'musicbrainz-cover-art-archive': {
     priority: 90,
     label: 'MusicBrainz'
   },
-
   itunes: {
     priority: 80,
     label: 'iTunes'
   },
-
   artist: {
     priority: 60,
     label: 'Artista'
   },
-
   'youtube-thumbnail': {
     priority: 20,
     label: 'YouTube'
   },
-
   fallback: {
     priority: 0,
     label: 'Imagen predeterminada'
@@ -131,59 +112,47 @@ const CIRCUIT_CONFIG = Object.freeze({
    ========================================================= */
 
 let activeTrack = null;
-
 let activeArtwork = '';
-
 let activeArtworkSource = 'fallback';
-
 let activeAppliedPriority = -1;
 
 let activeRequestId = 0;
-
 let activeRequestKey = '';
-
 let activeController = null;
+let activeLoadPromise = null;
 
 let activeColorController = null;
-
 let activeColorKey = '';
-
 let activeSongColor = null;
-
 let activeSecondaryColor = null;
 
 let isPlaying = false;
-
 let initialized = false;
-
 let destroyed = false;
 
 let visualRafId = 0;
-
 let gestureScale = 1;
 
 let songColorCache = new Map();
+let resolvedArtworkCache = new Map();
+
+let artistMemoryCache = null;
+let artistWriteTimer = null;
 
 let albumRequests = new Map();
-
 let artistRequests = new Map();
-
 let preloadRequests = new Map();
 
 let imageListeners = new WeakMap();
-
 let pointerStates = new WeakMap();
-
 const visualElements = new Set();
 
 let boundEvents = [];
-
 let mutationObserver = null;
+let sharedCanvas = null;
 
 let lastArtworkUpdate = 0;
-
 let lastColorUpdate = 0;
-
 let activeLoadStartedAt = 0;
 
 let metrics = {
@@ -269,6 +238,9 @@ function isBrowser() {
    VALIDACIÓN DE URLS
    ========================================================= */
 
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
+
 function isValidImageUrl(value) {
   if (
     typeof value !== 'string' ||
@@ -278,16 +250,25 @@ function isValidImageUrl(value) {
     return false;
   }
 
-  try {
-    const url = new URL(
-      value.trim(),
-      window.location.origin
-    );
+  const trimmed = value.trim();
 
-    if (
-      url.username ||
-      url.password
-    ) {
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return true;
+  }
+
+  if (trimmed.startsWith('blob:')) {
+    try {
+      const blobUrl = new URL(trimmed);
+      return blobUrl.origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const url = new URL(trimmed, window.location.origin);
+
+    if (url.username || url.password) {
       return false;
     }
 
@@ -320,17 +301,24 @@ function isValidImageUrl(value) {
 }
 
 function normalizeImageUrl(value) {
-  const url = clean(value, 2000);
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+
+  if (!trimmed) {
+    return '';
+  }
+
+  if (SAFE_DATA_IMAGE_RE.test(trimmed) || trimmed.startsWith('blob:')) {
+    return isValidImageUrl(trimmed) ? trimmed : '';
+  }
+
+  const url = clean(trimmed, 2000);
 
   if (!isValidImageUrl(url)) {
     return '';
   }
 
   try {
-    return new URL(
-      url,
-      window.location.origin
-    ).href;
+    return new URL(url, window.location.origin).href;
   } catch {
     return '';
   }
@@ -342,9 +330,7 @@ function normalizeImageUrl(value) {
 
 function createAbortError(message = 'Artwork request cancelled.') {
   const error = new Error(message);
-
   error.name = 'AbortError';
-
   return error;
 }
 
@@ -380,13 +366,10 @@ function reportError(error, context = '') {
     return;
   }
 
-  safeDispatch(
-    'shunel:artwork-error',
-    {
-      context,
-      message: clean(error?.message || 'Unknown error', 300)
-    }
-  );
+  safeDispatch('shunel:artwork-error', {
+    context,
+    message: clean(error?.message || 'Unknown error', 300)
+  });
 }
 
 /* =========================================================
@@ -396,10 +379,10 @@ function reportError(error, context = '') {
 function getArtist(track) {
   return clean(
     track?.artist ||
-    track?.artistName ||
-    track?.channelTitle ||
-    track?.metadata?.artist ||
-    '',
+      track?.artistName ||
+      track?.channelTitle ||
+      track?.metadata?.artist ||
+      '',
     200
   );
 }
@@ -407,10 +390,10 @@ function getArtist(track) {
 function getTitle(track) {
   return clean(
     track?.title ||
-    track?.name ||
-    track?.trackName ||
-    track?.videoTitle ||
-    '',
+      track?.name ||
+      track?.trackName ||
+      track?.videoTitle ||
+      '',
     240
   );
 }
@@ -418,8 +401,8 @@ function getTitle(track) {
 function getAlbum(track) {
   return clean(
     track?.album ||
-    track?.metadata?.album ||
-    '',
+      track?.metadata?.album ||
+      '',
     180
   );
 }
@@ -430,9 +413,7 @@ function getAlbum(track) {
 
 export function cleanQueryTitle(rawTitle, rawArtist = '') {
   const original = clean(rawTitle, 260);
-
   let title = original;
-
   const artist = clean(rawArtist, 200);
 
   if (artist) {
@@ -447,11 +428,7 @@ export function cleanQueryTitle(rawTitle, rawArtist = '') {
       .sort((a, b) => b.length - a.length);
 
     for (const variant of variants) {
-      const escaped = variant.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        '\\$&'
-      );
-
+      const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const expression = new RegExp(
         '^' + escaped + '\\s*[-–—:|/]+\\s*',
         'i'
@@ -464,20 +441,12 @@ export function cleanQueryTitle(rawTitle, rawArtist = '') {
     }
   }
 
-  const separator = title.match(
-    /\s+(?:\||｜|I)\s+(?=[A-ZÁÉÍÓÚÑ0-9])/
-  );
-
+  const separator = title.match(/\s+(?:\||｜|I)\s+(?=[A-ZÁÉÍÓÚÑ0-9])/);
   let album = '';
 
   if (separator) {
-    album = title
-      .slice(separator.index + separator[0].length)
-      .trim();
-
-    title = title
-      .slice(0, separator.index)
-      .trim();
+    album = title.slice(separator.index + separator[0].length).trim();
+    title = title.slice(0, separator.index).trim();
   }
 
   const decorations = [
@@ -508,9 +477,7 @@ export function cleanQueryTitle(rawTitle, rawArtist = '') {
   ].join('|');
 
   const bracketRegex = new RegExp(
-    '\\s*[\\[(][^\\])]*\\b(?:' +
-    decorations +
-    ')\\b[^\\])]*[\\])]',
+    '\\s*[\\[(][^\\])]*\\b(?:' + decorations + ')\\b[^\\])]*[\\])]',
     'gi'
   );
 
@@ -538,10 +505,7 @@ export function cleanQueryTitle(rawTitle, rawArtist = '') {
    ========================================================= */
 
 function getTrackKey(track) {
-  const identity = cleanQueryTitle(
-    getTitle(track),
-    getArtist(track)
-  );
+  const identity = cleanQueryTitle(getTitle(track), getArtist(track));
 
   const parts = [
     normalizeText(identity.title),
@@ -574,13 +538,11 @@ function getArtworkElements() {
     return [];
   }
 
-  return [
-    ...document.querySelectorAll(ARTWORK_SELECTOR)
-  ];
+  return [...document.querySelectorAll(ARTWORK_SELECTOR)];
 }
 
 /* =========================================================
-   CACHE DE ARTISTAS
+   CACHE DE ARTISTAS (MEMORIA + LOCALSTORAGE DEBOUNCED)
    ========================================================= */
 
 function getStorage() {
@@ -592,35 +554,38 @@ function getStorage() {
 }
 
 function readArtistCache() {
+  if (artistMemoryCache) {
+    return artistMemoryCache;
+  }
+
   const storage = getStorage();
+  const valid = {};
 
   if (!storage) {
-    return {};
+    artistMemoryCache = valid;
+    return artistMemoryCache;
   }
 
   try {
     let raw = storage.getItem(ARTIST_CACHE_KEY);
-
-    /*
-     * Migración de la caché v4.
-     */
 
     if (!raw) {
       raw = storage.getItem(LEGACY_ARTIST_CACHE_KEY);
     }
 
     if (!raw) {
-      return {};
+      artistMemoryCache = valid;
+      return artistMemoryCache;
     }
 
     const data = JSON.parse(raw);
 
     if (!isObject(data)) {
-      return {};
+      artistMemoryCache = valid;
+      return artistMemoryCache;
     }
 
     const timestamp = now();
-    const valid = {};
 
     for (const [key, entry] of Object.entries(data)) {
       if (
@@ -638,64 +603,71 @@ function readArtistCache() {
         expiresAt: entry.expiresAt
       };
     }
-
-    return valid;
   } catch {
-    return {};
+    // La caché no es obligatoria.
   }
+
+  artistMemoryCache = valid;
+  return artistMemoryCache;
 }
 
-function writeArtistCache(data) {
-  const storage = getStorage();
+function flushArtistCache() {
+  if (artistWriteTimer) {
+    clearTimeout(artistWriteTimer);
+    artistWriteTimer = null;
+  }
 
-  if (!storage) {
+  const storage = getStorage();
+  if (!storage || !artistMemoryCache) {
     return;
   }
 
   try {
-    const entries = Object.entries(data)
-      .sort(
-        (a, b) =>
-          (b[1]?.savedAt || 0) -
-          (a[1]?.savedAt || 0)
-      )
+    const entries = Object.entries(artistMemoryCache)
+      .sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0))
       .slice(0, ARTIST_CACHE_LIMIT);
+
+    artistMemoryCache = Object.fromEntries(entries);
 
     storage.setItem(
       ARTIST_CACHE_KEY,
-      JSON.stringify(
-        Object.fromEntries(entries)
-      )
+      JSON.stringify(artistMemoryCache)
     );
   } catch {
-    // La caché no es obligatoria.
+    // Ignorar errores de cuota en Safari privado.
   }
+}
+
+function scheduleArtistCacheWrite() {
+  if (artistWriteTimer) {
+    return;
+  }
+
+  artistWriteTimer = setTimeout(() => {
+    artistWriteTimer = null;
+    flushArtistCache();
+  }, ARTIST_CACHE_WRITE_DELAY);
 }
 
 function getCachedArtistArtwork(artist) {
   const key = normalizeArtist(artist);
-
-  if (!key) {
-    return '';
-  }
+  if (!key) return '';
 
   const cache = readArtistCache();
   const entry = cache[key];
 
-  if (!entry) {
+  if (!entry) return '';
+
+  if (entry.expiresAt <= now()) {
+    delete cache[key];
+    scheduleArtistCacheWrite();
     return '';
   }
 
-  /*
-   * Actualizar la fecha para mantener los más usados.
-   */
-
   entry.savedAt = now();
-
-  writeArtistCache(cache);
+  scheduleArtistCacheWrite();
 
   metrics.cacheHits++;
-
   return entry.url;
 }
 
@@ -715,12 +687,42 @@ function saveArtistArtwork(artist, url) {
     expiresAt: now() + ARTIST_CACHE_TTL
   };
 
-  writeArtistCache(cache);
+  scheduleArtistCacheWrite();
 }
 
 /* =========================================================
-   CACHE LRU DE COLORES
+   CACHE LRU DE PORTADAS RESUELTAS Y COLORES
    ========================================================= */
+
+function getCachedResolvedArtwork(key) {
+  if (!key || !resolvedArtworkCache.has(key)) {
+    return null;
+  }
+
+  const entry = resolvedArtworkCache.get(key);
+  resolvedArtworkCache.delete(key);
+  resolvedArtworkCache.set(key, entry);
+
+  metrics.cacheHits++;
+  return entry;
+}
+
+function saveResolvedArtwork(key, artwork, source) {
+  if (!key || !artwork || !source || source === 'fallback') {
+    return;
+  }
+
+  if (resolvedArtworkCache.has(key)) {
+    resolvedArtworkCache.delete(key);
+  }
+
+  resolvedArtworkCache.set(key, { artwork, source });
+
+  while (resolvedArtworkCache.size > RESOLVED_CACHE_LIMIT) {
+    const oldest = resolvedArtworkCache.keys().next().value;
+    resolvedArtworkCache.delete(oldest);
+  }
+}
 
 function getCachedSongColor(key) {
   if (!key || !songColorCache.has(key)) {
@@ -728,16 +730,10 @@ function getCachedSongColor(key) {
   }
 
   const value = songColorCache.get(key);
-
-  /*
-   * Mover al final: política LRU real.
-   */
-
   songColorCache.delete(key);
   songColorCache.set(key, value);
 
   metrics.cacheHits++;
-
   return value;
 }
 
@@ -754,7 +750,6 @@ function saveSongColor(key, color) {
 
   while (songColorCache.size > COLOR_CACHE_LIMIT) {
     const oldest = songColorCache.keys().next().value;
-
     songColorCache.delete(oldest);
   }
 }
@@ -773,12 +768,12 @@ function getTrackMod(track) {
 
     const artwork = clean(
       result.artwork ||
-      result.cover ||
-      result.thumbnail ||
-      result.image ||
-      result.metadata?.artwork ||
-      '',
-      1000
+        result.cover ||
+        result.thumbnail ||
+        result.image ||
+        result.metadata?.artwork ||
+        '',
+      2000
     );
 
     const normalizedUrl = normalizeImageUrl(artwork);
@@ -814,12 +809,12 @@ function getArtistModArtwork(artist) {
 
     const url = clean(
       entry.artwork ||
-      entry.cover ||
-      entry.thumbnail ||
-      entry.image ||
-      entry.url ||
-      '',
-      1000
+        entry.cover ||
+        entry.thumbnail ||
+        entry.image ||
+        entry.url ||
+        '',
+      2000
     );
 
     return normalizeImageUrl(url);
@@ -851,11 +846,7 @@ function raceWithSignal(promise, signal) {
       signal.removeEventListener('abort', onAbort);
     };
 
-    signal.addEventListener(
-      'abort',
-      onAbort,
-      { once: true }
-    );
+    signal.addEventListener('abort', onAbort, { once: true });
 
     promise.then(
       value => {
@@ -911,34 +902,19 @@ function getSharedRequest(map, key, factory, signal) {
   }
 
   entry.users++;
-
   const currentEntry = entry;
 
-  return raceWithSignal(
-    entry.promise,
-    signal
-  ).finally(() => {
-    currentEntry.users = Math.max(
-      0,
-      currentEntry.users - 1
-    );
+  return raceWithSignal(entry.promise, signal).finally(() => {
+    currentEntry.users = Math.max(0, currentEntry.users - 1);
 
-    /*
-     * Si ningún consumidor necesita la petición,
-     * cancelar el trabajo compartido.
-     */
-
-    if (
-      currentEntry.users === 0 &&
-      !currentEntry.settled
-    ) {
+    if (currentEntry.users === 0 && !currentEntry.settled) {
       currentEntry.controller.abort();
     }
   });
 }
 
 /* =========================================================
-   CIRCUIT BREAKER Y PETICIONES HTTP
+   CIRCUIT BREAKER Y PETICIONES HTTP / JSONP
    ========================================================= */
 
 function getCircuitState(origin) {
@@ -956,9 +932,7 @@ function assertCircuitAvailable(origin) {
   const state = getCircuitState(origin);
 
   if (state.blockedUntil > now()) {
-    throw new Error(
-      'Artwork source temporarily unavailable.'
-    );
+    throw new Error('Artwork source temporarily unavailable.');
   }
 
   if (state.blockedUntil && state.blockedUntil <= now()) {
@@ -969,21 +943,16 @@ function assertCircuitAvailable(origin) {
 
 function registerCircuitSuccess(origin) {
   const state = getCircuitState(origin);
-
   state.failures = 0;
   state.blockedUntil = 0;
 }
 
 function registerCircuitFailure(origin) {
   const state = getCircuitState(origin);
-
   state.failures++;
 
-  if (
-    state.failures >= CIRCUIT_CONFIG.failureThreshold
-  ) {
-    state.blockedUntil =
-      now() + CIRCUIT_CONFIG.cooldown;
+  if (state.failures >= CIRCUIT_CONFIG.failureThreshold) {
+    state.blockedUntil = now() + CIRCUIT_CONFIG.cooldown;
   }
 }
 
@@ -1009,56 +978,35 @@ function delay(ms, signal) {
       signal?.removeEventListener('abort', onAbort);
     };
 
-    signal?.addEventListener(
-      'abort',
-      onAbort,
-      { once: true }
-    );
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-async function fetchJSON(
-  url,
-  options = {}
-) {
+async function fetchJSON(url, options = {}) {
   const signal = options.signal;
   const timeout = options.timeout || ARTWORK_TIMEOUT;
   const attempts = options.attempts ?? RETRY_CONFIG.attempts;
 
   const parsedUrl = new URL(url);
-
   const origin = parsedUrl.origin;
 
   assertCircuitAvailable(origin);
 
   let lastError = null;
 
-  for (
-    let attempt = 0;
-    attempt <= attempts;
-    attempt++
-  ) {
+  for (let attempt = 0; attempt <= attempts; attempt++) {
     if (signal?.aborted) {
       throw createAbortError();
     }
 
     const controller = new AbortController();
-
     let timeoutId = null;
 
     const relayAbort = () => controller.abort();
-
-    signal?.addEventListener(
-      'abort',
-      relayAbort,
-      { once: true }
-    );
+    signal?.addEventListener('abort', relayAbort, { once: true });
 
     try {
-      timeoutId = setTimeout(
-        () => controller.abort(),
-        timeout
-      );
+      timeoutId = setTimeout(() => controller.abort(), timeout);
 
       const response = await fetch(url, {
         method: 'GET',
@@ -1070,19 +1018,13 @@ async function fetchJSON(
       });
 
       if (!response.ok) {
-        const error = new Error(
-          'HTTP ' + response.status
-        );
-
+        const error = new Error('HTTP ' + response.status);
         error.status = response.status;
-
         throw error;
       }
 
       const data = await response.json();
-
       registerCircuitSuccess(origin);
-
       return data;
     } catch (error) {
       if (signal?.aborted) {
@@ -1090,21 +1032,16 @@ async function fetchJSON(
       }
 
       lastError = error;
-
       const status = Number(error?.status || 0);
-
       const retryable =
-        !status ||
-        status === 408 ||
-        status === 429 ||
-        status >= 500;
+        !status || status === 408 || status === 429 || status >= 500;
 
       if (!retryable || attempt >= attempts) {
         break;
       }
 
       const backoff = Math.min(
-        RETRY_CONFIG.baseDelay * (2 ** attempt),
+        RETRY_CONFIG.baseDelay * 2 ** attempt,
         RETRY_CONFIG.maxDelay
       );
 
@@ -1118,16 +1055,89 @@ async function fetchJSON(
         clearTimeout(timeoutId);
       }
 
-      signal?.removeEventListener(
-        'abort',
-        relayAbort
-      );
+      signal?.removeEventListener('abort', relayAbort);
     }
   }
 
   registerCircuitFailure(origin);
-
   throw lastError || new Error('Artwork request failed.');
+}
+
+function fetchJSONP(url, options = {}) {
+  if (!isBrowser()) {
+    return Promise.resolve(null);
+  }
+
+  const signal = options.signal;
+  const timeout = options.timeout || ARTWORK_TIMEOUT;
+  const parsedUrl = new URL(url);
+  const origin = parsedUrl.origin;
+
+  assertCircuitAvailable(origin);
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    const callbackName =
+      '__shunelJsonp_' +
+      Math.random().toString(36).slice(2) +
+      '_' +
+      now();
+
+    parsedUrl.searchParams.set('output', 'jsonp');
+    parsedUrl.searchParams.set('callback', callbackName);
+
+    const script = document.createElement('script');
+    let settled = false;
+    let timeoutId = null;
+
+    const cleanup = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+
+      signal?.removeEventListener('abort', onAbort);
+      delete window[callbackName];
+      script.remove();
+    };
+
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      if (error) {
+        if (!isAbortError(error)) {
+          registerCircuitFailure(origin);
+        }
+        reject(error);
+      } else {
+        registerCircuitSuccess(origin);
+        resolve(data);
+      }
+    };
+
+    const onAbort = () => finish(createAbortError());
+
+    window[callbackName] = data => finish(null, data);
+
+    script.onerror = () =>
+      finish(new Error('JSONP request failed.'));
+
+    timeoutId = setTimeout(
+      () => finish(new Error('JSONP request timeout.')),
+      timeout
+    );
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    script.async = true;
+    script.src = parsedUrl.toString();
+    document.head.appendChild(script);
+  });
 }
 
 /* =========================================================
@@ -1151,18 +1161,14 @@ function loadImage(url, options = {}) {
     }
 
     const image = new Image();
-
     image.decoding = 'async';
 
-    if (options.crossOrigin !== false) {
+    if (options.crossOrigin === true) {
       image.crossOrigin = 'anonymous';
     }
 
     let finished = false;
-
-    const timeoutMs =
-      options.timeout || IMAGE_TIMEOUT;
-
+    const timeoutMs = options.timeout || IMAGE_TIMEOUT;
     let timeoutId = null;
 
     const cleanup = () => {
@@ -1170,36 +1176,20 @@ function loadImage(url, options = {}) {
         clearTimeout(timeoutId);
       }
 
-      signal?.removeEventListener(
-        'abort',
-        onAbort
-      );
-
+      signal?.removeEventListener('abort', onAbort);
       image.onload = null;
       image.onerror = null;
     };
 
     const finish = (callback, value) => {
-      if (finished) {
-        return;
-      }
-
+      if (finished) return;
       finished = true;
-
       cleanup();
-
       callback(value);
     };
 
     const onAbort = () => {
-      finish(
-        reject,
-        createAbortError()
-      );
-
-      /*
-       * Liberar la descarga cuando Safari lo permita.
-       */
+      finish(reject, createAbortError());
 
       try {
         image.src = '';
@@ -1209,10 +1199,7 @@ function loadImage(url, options = {}) {
     };
 
     timeoutId = setTimeout(() => {
-      finish(
-        reject,
-        new Error('Artwork image timeout.')
-      );
+      finish(reject, new Error('Artwork image timeout.'));
 
       try {
         image.src = '';
@@ -1221,29 +1208,17 @@ function loadImage(url, options = {}) {
       }
     }, timeoutMs);
 
-    signal?.addEventListener(
-      'abort',
-      onAbort,
-      { once: true }
-    );
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     image.onload = async () => {
-      if (finished) {
-        return;
-      }
+      if (finished) return;
 
       try {
-        if (
-          image.decode &&
-          options.decode !== false
-        ) {
+        if (image.decode && options.decode !== false) {
           await image.decode().catch(() => {});
         }
 
-        if (
-          !image.naturalWidth ||
-          !image.naturalHeight
-        ) {
+        if (!image.naturalWidth || !image.naturalHeight) {
           throw new Error('Invalid image dimensions.');
         }
 
@@ -1255,11 +1230,7 @@ function loadImage(url, options = {}) {
 
     image.onerror = () => {
       metrics.imageFailures++;
-
-      finish(
-        reject,
-        new Error('Artwork image failed.')
-      );
+      finish(reject, new Error('Artwork image failed.'));
     };
 
     image.src = normalizedUrl;
@@ -1278,10 +1249,11 @@ async function verifyArtwork(url, signal) {
   }
 
   try {
+    // Validar sin crossOrigin para no rechazar portadas de servidores sin CORS.
     await loadImage(normalizedUrl, {
       signal,
       timeout: IMAGE_TIMEOUT,
-      crossOrigin: true
+      crossOrigin: false
     });
 
     return true;
@@ -1304,16 +1276,8 @@ function updateArtworkAttributes(element, source) {
   }
 
   element.dataset.shunelArtworkSource = source;
-
-  element.setAttribute(
-    'aria-label',
-    'Portada del contenido musical'
-  );
-
-  element.setAttribute(
-    'role',
-    element.getAttribute('role') || 'img'
-  );
+  element.setAttribute('aria-label', 'Portada del contenido musical');
+  element.setAttribute('role', element.getAttribute('role') || 'img');
 }
 
 function setArtworkImage(element, url) {
@@ -1328,19 +1292,11 @@ function setArtworkImage(element, url) {
       element.src = url;
     }
 
-    element.alt =
-      element.alt || 'Portada de la canción';
-
+    element.alt = element.alt || 'Portada de la canción';
     element.loading = 'eager';
     element.decoding = 'async';
-
     return;
   }
-
-  /*
-   * Asignar la URL mediante CSSStyleDeclaration
-   * evita construir una cadena CSS manualmente.
-   */
 
   element.style.backgroundImage = `url(${JSON.stringify(url)})`;
 }
@@ -1357,116 +1313,89 @@ function updateArtworkCss(url) {
     return;
   }
 
-  root.style.setProperty(
-    '--shunel-artwork',
-    `url(${JSON.stringify(url)})`
-  );
+  root.style.setProperty('--shunel-artwork', `url(${JSON.stringify(url)})`);
 }
 
 function applyArtworkToElements(url, source) {
   for (const element of getArtworkElements()) {
     setArtworkImage(element, url);
-
-    updateArtworkAttributes(
-      element,
-      source
-    );
+    updateArtworkAttributes(element, source);
 
     element.classList.add('has-artwork');
-
-    element.classList.remove(
-      'artwork-loading',
-      'artwork-failed'
-    );
+    element.classList.remove('artwork-loading', 'artwork-failed');
   }
 
   updateArtworkCss(url);
 }
 
 function getSourcePriority(source) {
-  return (
-    IMAGE_SOURCE_PRIORITY[source] ??
-    IMAGE_SOURCE_PRIORITY.fallback
-  );
+  return IMAGE_SOURCE_PRIORITY[source] ?? IMAGE_SOURCE_PRIORITY.fallback;
 }
 
 /* =========================================================
    COLOR DOMINANTE
    ========================================================= */
 
+function getSharedCanvas() {
+  if (!isBrowser()) return null;
+
+  if (!sharedCanvas) {
+    sharedCanvas = document.createElement('canvas');
+    sharedCanvas.width = 24;
+    sharedCanvas.height = 24;
+  }
+
+  return sharedCanvas;
+}
+
+function clearSongColors() {
+  activeSongColor = null;
+  activeSecondaryColor = null;
+
+  if (!isBrowser()) return;
+
+  document.documentElement.style.removeProperty('--song-color');
+  document.documentElement.style.removeProperty('--shunel-song-secondary');
+}
+
 function colorFromImage(image) {
-  if (!isBrowser()) {
-    return null;
-  }
+  const canvas = getSharedCanvas();
+  if (!canvas) return null;
 
-  const canvas = document.createElement('canvas');
-
-  canvas.width = 24;
-  canvas.height = 24;
-
-  const context = canvas.getContext('2d', {
-    willReadFrequently: true
-  });
-
-  if (!context) {
-    return null;
-  }
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
 
   try {
-    context.drawImage(
-      image,
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    );
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-    const pixels = context.getImageData(
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    ).data;
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
 
     let red = 0;
     let green = 0;
     let blue = 0;
     let count = 0;
 
-    for (
-      let index = 0;
-      index < pixels.length;
-      index += 4
-    ) {
+    for (let index = 0; index < pixels.length; index += 4) {
       const alpha = pixels[index + 3];
-
-      if (alpha < 100) {
-        continue;
-      }
+      if (alpha < 100) continue;
 
       const r = pixels[index];
       const g = pixels[index + 1];
       const b = pixels[index + 2];
-
       const brightness = (r + g + b) / 3;
 
-      if (
-        brightness < 18 ||
-        brightness > 245
-      ) {
+      if (brightness < 18 || brightness > 245) {
         continue;
       }
 
       red += r;
       green += g;
       blue += b;
-
       count++;
     }
 
-    if (!count) {
-      return null;
-    }
+    if (!count) return null;
 
     const r = Math.round(red / count);
     const g = Math.round(green / count);
@@ -1478,11 +1407,6 @@ function colorFromImage(image) {
       rgb: [r, g, b]
     };
   } catch {
-    /*
-     * Algunos servidores no permiten leer píxeles
-     * por CORS. La portada sigue funcionando.
-     */
-
     return null;
   }
 }
@@ -1496,35 +1420,19 @@ function setSongColors(color) {
   activeSecondaryColor = color.secondary;
 
   const root = document.documentElement;
-
-  root.style.setProperty(
-    '--song-color',
-    color.primary
-  );
-
-  root.style.setProperty(
-    '--shunel-song-secondary',
-    color.secondary
-  );
+  root.style.setProperty('--song-color', color.primary);
+  root.style.setProperty('--shunel-song-secondary', color.secondary);
 
   lastColorUpdate = now();
 
-  safeDispatch(
-    'shunel:artwork-color-updated',
-    {
-      color: color.primary,
-      secondary: color.secondary,
-      rgb: color.rgb
-    }
-  );
+  safeDispatch('shunel:artwork-color-updated', {
+    color: color.primary,
+    secondary: color.secondary,
+    rgb: color.rgb
+  });
 }
 
-async function extractDominantSongColor(
-  url,
-  key,
-  requestId,
-  signal
-) {
+async function extractDominantSongColor(url, key, requestId, signal) {
   if (!url || !key) {
     return null;
   }
@@ -1535,7 +1443,6 @@ async function extractDominantSongColor(
     if (isCurrentRequest(requestId, key)) {
       setSongColors(cached);
     }
-
     return cached;
   }
 
@@ -1551,10 +1458,7 @@ async function extractDominantSongColor(
     }
 
     const color = colorFromImage(image);
-
-    if (!color) {
-      return null;
-    }
+    if (!color) return null;
 
     saveSongColor(key, color);
 
@@ -1565,13 +1469,10 @@ async function extractDominantSongColor(
     return color;
   } catch (error) {
     if (!isAbortError(error)) {
-      safeDispatch(
-        'shunel:artwork-color-error',
-        {
-          artwork: url,
-          message: clean(error?.message || '', 200)
-        }
-      );
+      safeDispatch('shunel:artwork-color-error', {
+        artwork: url,
+        message: clean(error?.message || '', 200)
+      });
     }
 
     return null;
@@ -1585,27 +1486,19 @@ function cancelColorRequest() {
   }
 }
 
-function resolveSongColorWithBudget(
-  url,
-  key,
-  requestId
-) {
+function resolveSongColorWithBudget(url, key, requestId) {
   cancelColorRequest();
 
   const controller = new AbortController();
-
   activeColorController = controller;
 
-  return extractDominantSongColor(
-    url,
-    key,
-    requestId,
-    controller.signal
-  ).finally(() => {
-    if (activeColorController === controller) {
-      activeColorController = null;
+  return extractDominantSongColor(url, key, requestId, controller.signal).finally(
+    () => {
+      if (activeColorController === controller) {
+        activeColorController = null;
+      }
     }
-  });
+  );
 }
 
 /* =========================================================
@@ -1619,19 +1512,9 @@ export function applyArtwork(url, options = {}) {
     return false;
   }
 
-  const source = clean(
-    options.source || 'fallback',
-    80
-  );
-
+  const source = clean(options.source || 'fallback', 80);
   const force = Boolean(options.force);
-
   const priority = getSourcePriority(source);
-
-  /*
-   * Si se proporciona una solicitud, impedir que
-   * una respuesta antigua cambie la portada actual.
-   */
 
   if (
     options.requestId !== undefined &&
@@ -1647,53 +1530,36 @@ export function applyArtwork(url, options = {}) {
     return false;
   }
 
-  /*
-   * La prioridad se reinicia por pista.
-   * No se compara con la prioridad de la canción anterior.
-   */
-
-  if (
-    !force &&
-    priority < activeAppliedPriority
-  ) {
+  if (!force && priority < activeAppliedPriority) {
     return false;
   }
 
-  if (
-    activeArtwork === normalizedUrl &&
-    activeArtworkSource === source
-  ) {
-    return true;
-  }
+  const alreadySame =
+    activeArtwork === normalizedUrl && activeArtworkSource === source;
 
   activeArtwork = normalizedUrl;
-
   activeArtworkSource = source;
-
   activeAppliedPriority = priority;
 
-  applyArtworkToElements(
-    normalizedUrl,
-    source
-  );
+  if (!alreadySame) {
+    applyArtworkToElements(normalizedUrl, source);
+    lastArtworkUpdate = now();
 
-  lastArtworkUpdate = now();
+    metrics.sourceUsage[source] = (metrics.sourceUsage[source] || 0) + 1;
 
-  metrics.sourceUsage[source] =
-    (metrics.sourceUsage[source] || 0) + 1;
-
-  safeDispatch(
-    'shunel:artwork-updated',
-    {
+    safeDispatch('shunel:artwork-updated', {
       artwork: normalizedUrl,
       source,
       sourceLabel: SOURCE_REGISTRY[source]?.label || source,
       track: activeTrack,
       requestId: activeRequestId
-    }
-  );
+    });
+  }
 
-  if (options.extractColor !== false) {
+  if (
+    options.extractColor !== false &&
+    (!alreadySame || !activeSongColor)
+  ) {
     resolveSongColorWithBudget(
       normalizedUrl,
       activeRequestKey,
@@ -1708,70 +1574,54 @@ export function applyArtwork(url, options = {}) {
    YOUTUBE Y FALLBACK
    ========================================================= */
 
-function getYouTubeThumbnail(track) {
+function getYouTubeVideoId(track) {
+  const videoId = clean(
+    track?.videoId || track?.id?.videoId || track?.youtubeId || '',
+    100
+  );
+
+  return /^[a-zA-Z0-9_-]{11}$/.test(videoId) ? videoId : '';
+}
+
+function getYouTubeThumbnail(track, quality = 'hqdefault') {
   const explicit = clean(
     track?.thumbnail ||
-    track?.thumbnails?.high?.url ||
-    track?.thumbnails?.medium?.url ||
-    track?.snippet?.thumbnails?.high?.url ||
-    '',
+      track?.thumbnails?.high?.url ||
+      track?.thumbnails?.medium?.url ||
+      track?.snippet?.thumbnails?.high?.url ||
+      '',
     1000
   );
 
-  const normalizedExplicit =
-    normalizeImageUrl(explicit);
+  const normalizedExplicit = normalizeImageUrl(explicit);
 
   if (normalizedExplicit) {
     return normalizedExplicit;
   }
 
-  const videoId = clean(
-    track?.videoId ||
-    track?.id?.videoId ||
-    track?.youtubeId ||
-    '',
-    100
-  );
-
-  if (
-    videoId &&
-    /^[a-zA-Z0-9_-]{11}$/.test(videoId)
-  ) {
-    return (
-      'https://i.ytimg.com/vi/' +
-      videoId +
-      '/hqdefault.jpg'
-    );
-  }
-
-  return '';
+  const videoId = getYouTubeVideoId(track);
+  return videoId ? `https://i.ytimg.com/vi/${videoId}/${quality}.jpg` : '';
 }
 
 function applyFallback(track, requestId, key) {
   const youtube = getYouTubeThumbnail(track);
 
   if (youtube) {
-    return applyArtwork(
-      youtube,
-      {
-        source: 'youtube-thumbnail',
-        force: true,
-        requestId,
-        requestKey: key
-      }
-    );
-  }
-
-  return applyArtwork(
-    FALLBACK_ARTWORK,
-    {
-      source: 'fallback',
+    return applyArtwork(youtube, {
+      source: 'youtube-thumbnail',
       force: true,
-      extractColor: false,
       requestId,
       requestKey: key
-    }
-  );
+    });
+  }
+
+  return applyArtwork(FALLBACK_ARTWORK, {
+    source: 'fallback',
+    force: true,
+    extractColor: false,
+    requestId,
+    requestKey: key
+  });
 }
 
 /* =========================================================
@@ -1779,13 +1629,8 @@ function applyFallback(track, requestId, key) {
    ========================================================= */
 
 function tokenSimilarity(a, b) {
-  const first = new Set(
-    normalizeText(a).split(' ').filter(Boolean)
-  );
-
-  const second = new Set(
-    normalizeText(b).split(' ').filter(Boolean)
-  );
+  const first = new Set(normalizeText(a).split(' ').filter(Boolean));
+  const second = new Set(normalizeText(b).split(' ').filter(Boolean));
 
   if (!first.size || !second.size) {
     return 0;
@@ -1799,61 +1644,29 @@ function tokenSimilarity(a, b) {
     }
   }
 
-  return (
-    intersection /
-    Math.max(first.size, second.size)
-  );
+  return intersection / Math.max(first.size, second.size);
 }
 
-function scoreCandidate(
-  result,
-  identity,
-  artist,
-  albumHint
-) {
+function scoreCandidate(result, identity, artist, albumHint) {
   const title = normalizeText(
-    result?.trackName ||
-    result?.collectionName ||
-    ''
+    result?.trackName || result?.collectionName || ''
   );
-
-  const expectedTitle = normalizeText(
-    identity.title
-  );
-
-  const candidateArtist = normalizeArtist(
-    result?.artistName
-  );
-
-  const expectedArtist = normalizeArtist(
-    artist
-  );
-
-  const candidateAlbum = normalizeText(
-    result?.collectionName
-  );
-
-  const expectedAlbum = normalizeText(
-    albumHint
-  );
+  const expectedTitle = normalizeText(identity.title);
+  const candidateArtist = normalizeArtist(result?.artistName);
+  const expectedArtist = normalizeArtist(artist);
+  const candidateAlbum = normalizeText(result?.collectionName);
+  const expectedAlbum = normalizeText(albumHint);
 
   if (!title || !expectedTitle) {
     return -1000;
   }
 
-  const similarity = tokenSimilarity(
-    title,
-    expectedTitle
-  );
-
+  const similarity = tokenSimilarity(title, expectedTitle);
   let score = 0;
 
   if (title === expectedTitle) {
     score += 100;
-  } else if (
-    title.includes(expectedTitle) ||
-    expectedTitle.includes(title)
-  ) {
+  } else if (title.includes(expectedTitle) || expectedTitle.includes(title)) {
     score += 55;
   } else if (similarity >= 0.75) {
     score += Math.round(similarity * 60);
@@ -1869,9 +1682,7 @@ function scoreCandidate(
       expectedArtist.includes(candidateArtist)
     ) {
       score += 35;
-    } else if (
-      tokenSimilarity(candidateArtist, expectedArtist) >= 0.7
-    ) {
+    } else if (tokenSimilarity(candidateArtist, expectedArtist) >= 0.7) {
       score += 20;
     } else {
       score -= 50;
@@ -1889,9 +1700,7 @@ function scoreCandidate(
     }
   }
 
-  const collectionType = String(
-    result?.collectionType || ''
-  ).toLowerCase();
+  const collectionType = String(result?.collectionType || '').toLowerCase();
 
   if (collectionType === 'album') {
     score += 12;
@@ -1899,10 +1708,7 @@ function scoreCandidate(
     score += 8;
   }
 
-  if (
-    result?.artworkUrl100 ||
-    result?.artworkUrl60
-  ) {
+  if (result?.artworkUrl100 || result?.artworkUrl60) {
     score += 20;
   }
 
@@ -1914,40 +1720,22 @@ function scoreCandidate(
    ========================================================= */
 
 function upgradeArtworkUrl(url) {
-  if (!url) {
-    return '';
-  }
+  if (!url) return '';
 
   return String(url)
-    .replace(
-      /\/[0-9]+x[0-9]+bb\./i,
-      '/1000x1000bb.'
-    )
-    .replace(
-      /\/[0-9]+x[0-9]+bb-/i,
-      '/1000x1000bb-'
-    );
+    .replace(/\/[0-9]+x[0-9]+bb\./i, '/1000x1000bb.')
+    .replace(/\/[0-9]+x[0-9]+bb-/i, '/1000x1000bb-');
 }
 
 async function searchITunes(track, signal) {
   const artist = getArtist(track);
-
-  const identity = cleanQueryTitle(
-    getTitle(track),
-    artist
-  );
+  const identity = cleanQueryTitle(getTitle(track), artist);
 
   if (!identity.title) {
     return null;
   }
 
-  const query = [
-    artist,
-    identity.title
-  ]
-    .filter(Boolean)
-    .join(' ');
-
+  const query = [artist, identity.title].filter(Boolean).join(' ');
   const url = new URL(ITUNES_ENDPOINT);
 
   url.search = new URLSearchParams({
@@ -1958,13 +1746,10 @@ async function searchITunes(track, signal) {
     country: 'US'
   }).toString();
 
-  const data = await fetchJSON(
-    url.toString(),
-    {
-      signal,
-      timeout: ARTWORK_TIMEOUT
-    }
-  );
+  const data = await fetchJSON(url.toString(), {
+    signal,
+    timeout: ARTWORK_TIMEOUT
+  });
 
   if (!Array.isArray(data?.results)) {
     return null;
@@ -1986,26 +1771,17 @@ async function searchITunes(track, signal) {
   for (const item of ranked) {
     const artwork = normalizeImageUrl(
       upgradeArtworkUrl(
-        item.result?.artworkUrl100 ||
-        item.result?.artworkUrl60
+        item.result?.artworkUrl100 || item.result?.artworkUrl60
       )
     );
 
-    if (!artwork) {
-      continue;
-    }
+    if (!artwork) continue;
 
     return {
       artwork,
       score: item.score,
-      album: clean(
-        item.result.collectionName,
-        180
-      ),
-      artist: clean(
-        item.result.artistName,
-        180
-      ),
+      album: clean(item.result.collectionName, 180),
+      artist: clean(item.result.artistName, 180),
       source: 'itunes'
     };
   }
@@ -2014,57 +1790,44 @@ async function searchITunes(track, signal) {
 }
 
 /* =========================================================
-   DEEZER / PORTADA DE ARTISTA
+   DEEZER / PORTADA DE ARTISTA (JSONP NATIVO)
    ========================================================= */
 
 async function searchDeezerArtist(artist, signal) {
   const normalized = normalizeArtist(artist);
-
-  if (!normalized) {
-    return '';
-  }
+  if (!normalized) return '';
 
   const cached = getCachedArtistArtwork(artist);
-
-  if (cached) {
-    return cached;
-  }
+  if (cached) return cached;
 
   return getSharedRequest(
     artistRequests,
     normalized,
     async sharedSignal => {
       const url =
-        DEEZER_ENDPOINT +
+        DEEZER_API_ORIGIN +
         '/search/artist?' +
         new URLSearchParams({
           q: artist,
           limit: '5'
         });
 
-      const data = await fetchJSON(
-        url,
-        {
-          signal: sharedSignal,
-          timeout: ARTWORK_TIMEOUT
-        }
-      );
+      const data = await fetchJSONP(url, {
+        signal: sharedSignal,
+        timeout: ARTWORK_TIMEOUT
+      });
 
-      const artists = Array.isArray(data?.data)
-        ? data.data
-        : [];
+      const artists = Array.isArray(data?.data) ? data.data : [];
 
-      const match = artists.find(item => {
-        return (
-          normalizeArtist(item?.name) === normalized
-        );
-      }) || artists[0];
+      const match =
+        artists.find(item => normalizeArtist(item?.name) === normalized) ||
+        artists[0];
 
       const artwork = normalizeImageUrl(
         match?.picture_xl ||
-        match?.picture_big ||
-        match?.picture_medium ||
-        ''
+          match?.picture_big ||
+          match?.picture_medium ||
+          ''
       );
 
       if (artwork) {
@@ -2082,18 +1845,12 @@ async function searchDeezerArtist(artist, signal) {
    ========================================================= */
 
 async function searchMusicMetadata(track, signal) {
-  const metadata = await getTrackMetadata(
-    track,
-    {
-      signal,
-      timeout: METADATA_TIMEOUT
-    }
-  );
+  const metadata = await getTrackMetadata(track, {
+    signal,
+    timeout: METADATA_TIMEOUT
+  });
 
-  if (
-    !metadata ||
-    !isValidImageUrl(metadata.artwork)
-  ) {
+  if (!metadata || !isValidImageUrl(metadata.artwork)) {
     return null;
   }
 
@@ -2110,12 +1867,7 @@ async function searchMusicMetadata(track, signal) {
    ========================================================= */
 
 function getAlbumRequest(key, factory, signal) {
-  return getSharedRequest(
-    albumRequests,
-    key,
-    factory,
-    signal
-  );
+  return getSharedRequest(albumRequests, key, factory, signal);
 }
 
 /* =========================================================
@@ -2128,10 +1880,10 @@ function cancelActiveRequest() {
     activeController = null;
   }
 
+  activeLoadPromise = null;
   cancelColorRequest();
 
   activeRequestId++;
-
   metrics.cancelled++;
 }
 
@@ -2148,17 +1900,16 @@ function isCurrentRequest(requestId, key) {
    ========================================================= */
 
 export async function preloadArtwork(track) {
-  if (
-    !isObject(track) ||
-    destroyed
-  ) {
+  if (!isObject(track) || destroyed) {
     return null;
   }
 
   const key = getTrackKey(track);
+  if (!key) return null;
 
-  if (!key) {
-    return null;
+  const cached = getCachedResolvedArtwork(key);
+  if (cached) {
+    return cached.artwork;
   }
 
   if (preloadRequests.has(key)) {
@@ -2166,57 +1917,62 @@ export async function preloadArtwork(track) {
   }
 
   const controller = new AbortController();
-
-  const entry = {
-    controller,
-    promise: null
-  };
+  const entry = { controller, promise: null };
 
   entry.promise = (async () => {
     try {
-      const metadata = await getTrackMetadata(
-        track,
-        {
+      const explicitMod = getExplicitModArtwork(track);
+      if (explicitMod) {
+        await loadImage(explicitMod, {
           signal: controller.signal,
-          timeout: METADATA_TIMEOUT
-        }
-      );
+          timeout: IMAGE_TIMEOUT,
+          crossOrigin: false
+        });
+        saveResolvedArtwork(key, explicitMod, 'mod');
+        return explicitMod;
+      }
+
+      const metadata = await getTrackMetadata(track, {
+        signal: controller.signal,
+        timeout: METADATA_TIMEOUT
+      });
 
       if (controller.signal.aborted) {
         throw createAbortError();
       }
 
-      let artwork = normalizeImageUrl(
-        metadata?.artwork
-      );
+      let artwork = normalizeImageUrl(metadata?.artwork);
+      let source = 'musicbrainz-cover-art-archive';
+
+      if (!artwork) {
+        const itunes = await searchITunes(track, controller.signal).catch(
+          () => null
+        );
+        if (itunes?.artwork) {
+          artwork = itunes.artwork;
+          source = 'itunes';
+        }
+      }
 
       if (!artwork) {
         artwork = getYouTubeThumbnail(track);
+        source = 'youtube-thumbnail';
       }
 
-      if (!artwork) {
-        return null;
-      }
-
-      /*
-       * Descargar y decodificar sin modificar
-       * la portada que está reproduciéndose.
-       */
+      if (!artwork) return null;
 
       await loadImage(artwork, {
         signal: controller.signal,
         timeout: IMAGE_TIMEOUT,
-        crossOrigin: true
+        crossOrigin: false
       });
 
+      saveResolvedArtwork(key, artwork, source);
       return artwork;
     } catch (error) {
       if (!isAbortError(error)) {
-        const youtube = getYouTubeThumbnail(track);
-
-        return youtube || null;
+        return getYouTubeThumbnail(track) || null;
       }
-
       return null;
     } finally {
       if (preloadRequests.get(key) === entry) {
@@ -2226,7 +1982,6 @@ export async function preloadArtwork(track) {
   })();
 
   preloadRequests.set(key, entry);
-
   return entry.promise;
 }
 
@@ -2235,22 +1990,31 @@ export async function preloadArtwork(track) {
    ========================================================= */
 
 export async function loadArtwork(track, options = {}) {
-  if (
-    !isObject(track) ||
-    destroyed
-  ) {
+  if (!isObject(track) || destroyed) {
     return null;
   }
 
   const key = getTrackKey(track);
+  if (!key) return null;
 
-  if (!key) {
-    return null;
+  const forceRefresh = Boolean(options.forceRefresh || options.refresh);
+
+  // Evitar doble carga si ya está en curso o recién resuelta para la misma pista.
+  if (!forceRefresh && key === activeRequestKey) {
+    if (activeController && activeLoadPromise) {
+      return activeLoadPromise;
+    }
+
+    if (activeArtwork && activeArtworkSource !== 'fallback') {
+      return {
+        artwork: activeArtwork,
+        source: activeArtworkSource,
+        found: true,
+        cached: true,
+        requestId: activeRequestId
+      };
+    }
   }
-
-  /*
-   * Cancelar la solicitud anterior.
-   */
 
   if (activeController) {
     activeController.abort();
@@ -2259,295 +2023,176 @@ export async function loadArtwork(track, options = {}) {
   cancelColorRequest();
 
   const controller = new AbortController();
-
   activeController = controller;
 
   const requestId = ++activeRequestId;
-
   activeRequestKey = key;
   activeTrack = track;
   activeColorKey = key;
 
-  activeSongColor = null;
-  activeSecondaryColor = null;
-
   activeAppliedPriority = -1;
-
   activeLoadStartedAt = now();
-
   metrics.requests++;
 
-  const forceRefresh = Boolean(
-    options.forceRefresh ||
-    options.refresh
-  );
+  if (!getCachedSongColor(key)) {
+    clearSongColors();
+  }
 
-  const isCurrent = () => (
-    isCurrentRequest(requestId, key) &&
-    !controller.signal.aborted
-  );
+  const isCurrent = () =>
+    isCurrentRequest(requestId, key) && !controller.signal.aborted;
 
-  /*
-   * Mostrar una portada temporal mientras se resuelve
-   * la imagen definitiva.
-   */
+  const finalizeLoad = (found, cached = false) => {
+    const duration = now() - activeLoadStartedAt;
+    metrics.successful += found ? 1 : 0;
+    metrics.failed += found ? 0 : 1;
+    metrics.lastDuration = duration;
 
-  const explicitMod = getExplicitModArtwork(track);
+    const completed = metrics.successful + metrics.failed;
+    metrics.averageDuration =
+      completed > 0
+        ? (metrics.averageDuration * (completed - 1) + duration) / completed
+        : duration;
 
-  if (explicitMod) {
-    applyArtwork(
-      explicitMod,
-      {
+    const result = {
+      artwork: activeArtwork,
+      source: activeArtworkSource,
+      found,
+      cached,
+      duration,
+      requestId
+    };
+
+    safeDispatch('shunel:artwork-resolved', {
+      ...result,
+      track
+    });
+
+    if (activeController === controller) {
+      activeController = null;
+      activeLoadPromise = null;
+    }
+
+    return result;
+  };
+
+  activeLoadPromise = (async () => {
+    const explicitMod = getExplicitModArtwork(track);
+
+    if (explicitMod) {
+      applyArtwork(explicitMod, {
         source: 'mod',
         force: true,
         requestId,
         requestKey: key
-      }
-    );
+      });
+      return finalizeLoad(true);
+    }
 
-    return {
-      artwork: explicitMod,
-      source: 'mod',
-      found: true
+    if (!forceRefresh) {
+      const cachedResolved = getCachedResolvedArtwork(key);
+      if (cachedResolved?.artwork) {
+        applyArtwork(cachedResolved.artwork, {
+          source: cachedResolved.source,
+          force: true,
+          requestId,
+          requestKey: key
+        });
+        return finalizeLoad(true, true);
+      }
+    }
+
+    // Mostrar fallback solo si no hubo coincidencia inmediata en caché.
+    applyFallback(track, requestId, key);
+
+    const identity = cleanQueryTitle(getTitle(track), getArtist(track));
+    const albumKey = [
+      normalizeArtist(getArtist(track)),
+      normalizeText(identity.album || getAlbum(track)),
+      normalizeText(identity.title)
+    ].join('::');
+
+    let bestResult = null;
+    let bestPriority = activeAppliedPriority;
+
+    const tryApplyCandidate = async candidate => {
+      if (!candidate?.artwork || !isCurrent()) return false;
+
+      const valid = await verifyArtwork(candidate.artwork, controller.signal);
+      if (!valid || !isCurrent()) return false;
+
+      const candidatePriority = getSourcePriority(candidate.source);
+      if (candidatePriority > bestPriority) {
+        bestResult = candidate;
+        bestPriority = candidatePriority;
+        saveResolvedArtwork(key, candidate.artwork, candidate.source);
+        applyArtwork(candidate.artwork, {
+          source: candidate.source,
+          requestId,
+          requestKey: key
+        });
+        return true;
+      }
+
+      return false;
     };
-  }
 
-  applyFallback(
-    track,
-    requestId,
-    key
-  );
-
-  /*
-   * Preparar identidad de álbum.
-   */
-
-  const identity = cleanQueryTitle(
-    getTitle(track),
-    getArtist(track)
-  );
-
-  const albumKey = [
-    normalizeArtist(getArtist(track)),
-    normalizeText(identity.album || getAlbum(track)),
-    normalizeText(identity.title)
-  ].join('::');
-
-  let bestResult = null;
-
-  let bestPriority = activeAppliedPriority;
-
-  /*
-   * 1. MusicBrainz / Cover Art Archive.
-   */
-
-  try {
-    if (isCurrent()) {
-      const result = await getAlbumRequest(
+    // 1. MusicBrainz e iTunes en paralelo para reducir latencia.
+    const [mbOutcome, itunesOutcome] = await Promise.allSettled([
+      getAlbumRequest(
         albumKey + '::musicbrainz',
-        signal => searchMusicMetadata(
-          track,
-          signal
-        ),
+        signal => searchMusicMetadata(track, signal),
         controller.signal
-      );
+      ).then(res => tryApplyCandidate(res)),
+      searchITunes(track, controller.signal).then(res => tryApplyCandidate(res))
+    ]);
 
-      if (
-        isCurrent() &&
-        result?.artwork
-      ) {
-        const valid = await verifyArtwork(
-          result.artwork,
-          controller.signal
-        );
+    if (mbOutcome.status === 'rejected') {
+      if (isAbortError(mbOutcome.reason)) throw mbOutcome.reason;
+      reportError(mbOutcome.reason, 'musicbrainz');
+    }
 
-        if (valid && isCurrent()) {
-          bestResult = result;
-          bestPriority = getSourcePriority(result.source);
+    if (itunesOutcome.status === 'rejected') {
+      if (isAbortError(itunesOutcome.reason)) throw itunesOutcome.reason;
+      reportError(itunesOutcome.reason, 'itunes');
+    }
 
-          applyArtwork(
-            result.artwork,
-            {
-              source: result.source,
-              requestId,
-              requestKey: key
-            }
-          );
+    // 2. Portada de artista si aún no hay portada de álbum/canción.
+    if (isCurrent() && bestPriority < getSourcePriority('artist')) {
+      try {
+        const artist = getArtist(track);
+        let artwork = '';
+
+        if (!forceRefresh) {
+          artwork = getCachedArtistArtwork(artist);
         }
-      }
-    }
-  } catch (error) {
-    if (isAbortError(error)) {
-      throw error;
-    }
 
-    reportError(error, 'musicbrainz');
-  }
-
-  /*
-   * 2. iTunes.
-   *
-   * Se consulta incluso si hay una portada de artista,
-   * porque iTunes puede ofrecer una portada de álbum.
-   */
-
-  if (
-    isCurrent() &&
-    bestPriority < getSourcePriority('itunes')
-  ) {
-    try {
-      const result = await searchITunes(
-        track,
-        controller.signal
-      );
-
-      if (
-        result?.artwork &&
-        isCurrent()
-      ) {
-        const valid = await verifyArtwork(
-          result.artwork,
-          controller.signal
-        );
-
-        if (valid && isCurrent()) {
-          bestResult = result;
-          bestPriority = getSourcePriority('itunes');
-
-          applyArtwork(
-            result.artwork,
-            {
-              source: 'itunes',
-              requestId,
-              requestKey: key
-            }
-          );
+        if (!artwork) {
+          artwork = getArtistModArtwork(artist);
         }
-      }
-    } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
 
-      reportError(error, 'itunes');
-    }
-  }
-
-  /*
-   * 3. Portada de artista.
-   */
-
-  if (
-    isCurrent() &&
-    bestPriority < getSourcePriority('artist')
-  ) {
-    try {
-      const artist = getArtist(track);
-
-      let artwork = '';
-
-      if (!forceRefresh) {
-        artwork = getCachedArtistArtwork(artist);
-      }
-
-      if (!artwork) {
-        artwork = getArtistModArtwork(artist);
-      }
-
-      if (!artwork) {
-        artwork = await searchDeezerArtist(
-          artist,
-          controller.signal
-        );
-      }
-
-      if (
-        artwork &&
-        isCurrent()
-      ) {
-        const valid = await verifyArtwork(
-          artwork,
-          controller.signal
-        );
-
-        if (valid && isCurrent()) {
-          bestResult = {
-            artwork,
-            source: 'artist'
-          };
-
-          applyArtwork(
-            artwork,
-            {
-              source: 'artist',
-              requestId,
-              requestKey: key
-            }
-          );
+        if (!artwork) {
+          artwork = await searchDeezerArtist(artist, controller.signal);
         }
+
+        if (artwork && isCurrent()) {
+          await tryApplyCandidate({ artwork, source: 'artist' });
+        }
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
+        }
+        reportError(error, 'artist');
       }
-    } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
-
-      reportError(error, 'artist');
     }
-  }
 
-  if (!isCurrent()) {
-    throw createAbortError();
-  }
-
-  /*
-   * La miniatura de YouTube o el fallback local
-   * se conservan si no se encuentra algo mejor.
-   */
-
-  const duration = now() - activeLoadStartedAt;
-
-  metrics.successful += bestResult ? 1 : 0;
-  metrics.failed += bestResult ? 0 : 1;
-
-  metrics.lastDuration = duration;
-
-  const completed =
-    metrics.successful + metrics.failed;
-
-  metrics.averageDuration =
-    completed > 0
-      ? (
-          metrics.averageDuration * (completed - 1) +
-          duration
-        ) / completed
-      : duration;
-
-  const result = {
-    artwork: activeArtwork,
-    source: activeArtworkSource,
-    found: Boolean(bestResult),
-    duration,
-    requestId
-  };
-
-  /*
-   * El evento shunel:artwork-updated se emite una sola
-   * vez por cada cambio real de imagen, desde applyArtwork.
-   */
-
-  safeDispatch(
-    'shunel:artwork-resolved',
-    {
-      ...result,
-      track
+    if (!isCurrent()) {
+      throw createAbortError();
     }
-  );
 
-  if (activeController === controller) {
-    activeController = null;
-  }
+    return finalizeLoad(Boolean(bestResult));
+  })();
 
-  return result;
+  return activeLoadPromise;
 }
 
 /* =========================================================
@@ -2558,11 +2203,7 @@ export function setArtworkPlaybackState(state) {
   if (typeof state === 'boolean') {
     isPlaying = state;
   } else if (isObject(state)) {
-    isPlaying = Boolean(
-      state.playing ??
-      state.isPlaying ??
-      false
-    );
+    isPlaying = Boolean(state.playing ?? state.isPlaying ?? false);
   } else {
     isPlaying = false;
   }
@@ -2581,30 +2222,20 @@ function syncArtworkVisuals() {
       String(gestureScale)
     );
 
-    element.classList.toggle(
-      'is-playing',
-      isPlaying
-    );
+    element.classList.toggle('is-playing', isPlaying);
   }
 }
 
 function scheduleVisualSync() {
-  if (
-    visualRafId ||
-    destroyed ||
-    !isBrowser()
-  ) {
+  if (visualRafId || destroyed || !isBrowser()) {
     return;
   }
 
   visualRafId = requestAnimationFrame(() => {
     visualRafId = 0;
-
-    if (destroyed) {
-      return;
+    if (!destroyed) {
+      syncArtworkVisuals();
     }
-
-    syncArtworkVisuals();
   });
 }
 
@@ -2613,10 +2244,7 @@ function scheduleVisualSync() {
    ========================================================= */
 
 function onPointerDown(event) {
-  if (
-    event.pointerType === 'mouse' &&
-    event.button !== 0
-  ) {
+  if (event.pointerType === 'mouse' && event.button !== 0) {
     return;
   }
 
@@ -2632,79 +2260,45 @@ function onPointerMove(event) {
   const element = event.currentTarget;
   const state = pointerStates.get(element);
 
-  if (
-    !state ||
-    state.pointerId !== event.pointerId
-  ) {
+  if (!state || state.pointerId !== event.pointerId) {
     return;
   }
 
   const dx = event.clientX - state.startX;
   const dy = event.clientY - state.startY;
 
-  if (
-    Math.abs(dx) > 8 ||
-    Math.abs(dy) > 8
-  ) {
+  if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
     state.moved = true;
   }
 
-  if (!state.moved) {
-    return;
-  }
+  if (!state.moved) return;
 
-  const distance = Math.min(
-    Math.abs(dx) + Math.abs(dy),
-    70
-  );
+  const distance = Math.min(Math.abs(dx) + Math.abs(dy), 70);
+  const scale = clamp(1 - distance / 1800, 0.96, 1);
 
-  const scale = clamp(
-    1 - distance / 1800,
-    0.96,
-    1
-  );
-
-  element.style.setProperty(
-    '--shunel-art-gesture-scale',
-    String(scale)
-  );
+  element.style.setProperty('--shunel-art-gesture-scale', String(scale));
 }
 
 function onPointerUp(event) {
   const element = event.currentTarget;
   const state = pointerStates.get(element);
 
-  if (
-    !state ||
-    state.pointerId !== event.pointerId
-  ) {
+  if (!state || state.pointerId !== event.pointerId) {
     return;
   }
 
   pointerStates.delete(element);
-
-  element.style.setProperty(
-    '--shunel-art-gesture-scale',
-    '1'
-  );
+  element.style.setProperty('--shunel-art-gesture-scale', '1');
 }
 
 function onPointerCancel(event) {
   const element = event.currentTarget;
-
   pointerStates.delete(element);
-
-  element.style.setProperty(
-    '--shunel-art-gesture-scale',
-    '1'
-  );
+  element.style.setProperty('--shunel-art-gesture-scale', '1');
 }
 
 function bindGestureEvents(element) {
-  if (
-    !element ||
-    imageListeners.has(element)
-  ) {
+  if (!element || imageListeners.has(element)) {
     return;
   }
 
@@ -2716,67 +2310,59 @@ function bindGestureEvents(element) {
   };
 
   for (const [event, handler] of Object.entries(listeners)) {
-    element.addEventListener(
-      event,
-      handler,
-      { passive: true }
-    );
+    element.addEventListener(event, handler, { passive: true });
   }
 
   element.style.touchAction = 'pan-y';
-
-  imageListeners.set(
-    element,
-    listeners
-  );
-
+  imageListeners.set(element, listeners);
   visualElements.add(element);
 }
 
 function unbindGestureEvents(element) {
   const listeners = imageListeners.get(element);
-
-  if (!listeners) {
-    return;
-  }
+  if (!listeners) return;
 
   for (const [event, handler] of Object.entries(listeners)) {
-    element.removeEventListener(
-      event,
-      handler
-    );
+    element.removeEventListener(event, handler);
   }
 
+  element.style.touchAction = '';
   imageListeners.delete(element);
   pointerStates.delete(element);
   visualElements.delete(element);
 }
 
 /* =========================================================
-   ACCESIBILIDAD
+   ACCESIBILIDAD Y ELEMENTOS DINÁMICOS
    ========================================================= */
 
 function prepareElementAccessibility(element) {
-  if (!element) {
-    return;
-  }
+  if (!element) return;
 
   if (element.tagName?.toLowerCase() === 'img') {
     if (!element.hasAttribute('alt')) {
       element.alt = 'Portada de la canción';
     }
-
     element.decoding = 'async';
   } else {
     element.setAttribute('role', 'img');
-
-    element.setAttribute(
-      'aria-label',
-      'Portada de la canción'
-    );
+    element.setAttribute('aria-label', 'Portada de la canción');
   }
 
   bindGestureEvents(element);
+}
+
+function syncNewArtworkElement(element) {
+  prepareElementAccessibility(element);
+
+  if (activeArtwork) {
+    setArtworkImage(element, activeArtwork);
+    updateArtworkAttributes(element, activeArtworkSource);
+    element.classList.add('has-artwork');
+    element.classList.remove('artwork-loading', 'artwork-failed');
+  }
+
+  element.classList.toggle('is-playing', isPlaying);
 }
 
 function prepareAccessibility() {
@@ -2785,15 +2371,8 @@ function prepareAccessibility() {
   }
 }
 
-/* =========================================================
-   OBSERVAR PORTADAS DINÁMICAS
-   ========================================================= */
-
 function observeArtworkElements() {
-  if (
-    typeof MutationObserver === 'undefined' ||
-    !document.body
-  ) {
+  if (typeof MutationObserver === 'undefined' || !document.body) {
     return;
   }
 
@@ -2802,50 +2381,37 @@ function observeArtworkElements() {
   mutationObserver = new MutationObserver(records => {
     for (const record of records) {
       for (const node of record.addedNodes) {
-        if (node.nodeType !== Node.ELEMENT_NODE) {
-          continue;
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+
+        if (node.matches?.(ARTWORK_SELECTOR)) {
+          syncNewArtworkElement(node);
         }
 
-        const element = node;
+        for (const child of node.querySelectorAll?.(ARTWORK_SELECTOR) || []) {
+          syncNewArtworkElement(child);
+        }
+      }
 
-        if (element.matches?.(ARTWORK_SELECTOR)) {
-          prepareElementAccessibility(element);
+      for (const node of record.removedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
 
-          if (activeArtwork) {
-            setArtworkImage(element, activeArtwork);
-
-            updateArtworkAttributes(
-              element,
-              activeArtworkSource
-            );
-          }
+        if (visualElements.has(node)) {
+          unbindGestureEvents(node);
         }
 
-        for (const child of element.querySelectorAll?.(
-          ARTWORK_SELECTOR
-        ) || []) {
-          prepareElementAccessibility(child);
-
-          if (activeArtwork) {
-            setArtworkImage(child, activeArtwork);
-
-            updateArtworkAttributes(
-              child,
-              activeArtworkSource
-            );
+        for (const child of node.querySelectorAll?.(ARTWORK_SELECTOR) || []) {
+          if (visualElements.has(child)) {
+            unbindGestureEvents(child);
           }
         }
       }
     }
   });
 
-  mutationObserver.observe(
-    document.body,
-    {
-      childList: true,
-      subtree: true
-    }
-  );
+  mutationObserver.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
 }
 
 /* =========================================================
@@ -2856,16 +2422,12 @@ export function resetArtwork(options = {}) {
   cancelActiveRequest();
 
   activeTrack = null;
-
   activeRequestKey = '';
   activeColorKey = '';
 
   activeArtwork = '';
   activeArtworkSource = 'fallback';
   activeAppliedPriority = -1;
-
-  activeSongColor = null;
-  activeSecondaryColor = null;
 
   gestureScale = 1;
 
@@ -2881,43 +2443,24 @@ export function resetArtwork(options = {}) {
       'artwork-failed'
     );
 
-    element.removeAttribute(
-      'data-shunel-artwork-source'
-    );
+    element.removeAttribute('data-shunel-artwork-source');
 
     if (element.tagName?.toLowerCase() === 'img') {
       element.src = FALLBACK_ARTWORK;
     } else {
-      element.style.backgroundImage =
-        `url(${JSON.stringify(FALLBACK_ARTWORK)})`;
+      element.style.backgroundImage = `url(${JSON.stringify(FALLBACK_ARTWORK)})`;
     }
 
-    element.style.setProperty(
-      '--shunel-art-gesture-scale',
-      '1'
-    );
+    element.style.setProperty('--shunel-art-gesture-scale', '1');
   }
 
   updateArtworkCss(FALLBACK_ARTWORK);
-
-  if (isBrowser()) {
-    document.documentElement.style.removeProperty(
-      '--song-color'
-    );
-
-    document.documentElement.style.removeProperty(
-      '--shunel-song-secondary'
-    );
-  }
-
+  clearSongColors();
   scheduleVisualSync();
 
-  safeDispatch(
-    'shunel:artwork-reset',
-    {
-      clearColors: Boolean(options.clearColors)
-    }
-  );
+  safeDispatch('shunel:artwork-reset', {
+    clearColors: Boolean(options.clearColors)
+  });
 }
 
 /* =========================================================
@@ -2925,31 +2468,17 @@ export function resetArtwork(options = {}) {
    ========================================================= */
 
 function listen(target, eventName, handler) {
-  if (!target) {
-    return;
-  }
+  if (!target) return;
 
-  target.addEventListener(
-    eventName,
-    handler
-  );
-
-  boundEvents.push({
-    target,
-    eventName,
-    handler
-  });
+  target.addEventListener(eventName, handler);
+  boundEvents.push({ target, eventName, handler });
 }
 
 function handleTrackChange(event) {
   const track =
-    event?.detail?.track ||
-    event?.detail?.song ||
-    event?.detail;
+    event?.detail?.track || event?.detail?.song || event?.detail;
 
-  if (!isObject(track)) {
-    return;
-  }
+  if (!isObject(track)) return;
 
   loadArtwork(track).catch(error => {
     if (!isAbortError(error)) {
@@ -2959,9 +2488,7 @@ function handleTrackChange(event) {
 }
 
 function handlePlayRequest(event) {
-  const track =
-    event?.detail?.track ||
-    event?.detail?.song;
+  const track = event?.detail?.track || event?.detail?.song;
 
   if (isObject(track)) {
     loadArtwork(track).catch(error => {
@@ -2973,38 +2500,24 @@ function handlePlayRequest(event) {
 }
 
 function handlePlaybackState(event) {
-  setArtworkPlaybackState(
-    event?.detail || false
-  );
+  setArtworkPlaybackState(event?.detail || false);
 }
 
 function handleModsChanged() {
-  if (!activeTrack) {
-    return;
-  }
+  if (!activeTrack) return;
 
-  const artwork = getExplicitModArtwork(
-    activeTrack
-  );
+  const artwork = getExplicitModArtwork(activeTrack);
 
   if (artwork) {
-    applyArtwork(
-      artwork,
-      {
-        source: 'mod',
-        force: true
-      }
-    );
-
+    cancelActiveRequest();
+    applyArtwork(artwork, {
+      source: 'mod',
+      force: true
+    });
     return;
   }
 
-  loadArtwork(
-    activeTrack,
-    {
-      forceRefresh: true
-    }
-  ).catch(error => {
+  loadArtwork(activeTrack, { forceRefresh: true }).catch(error => {
     if (!isAbortError(error)) {
       reportError(error, 'mods-changed');
     }
@@ -3013,9 +2526,7 @@ function handleModsChanged() {
 
 function handlePreloadArtwork(event) {
   const track =
-    event?.detail?.track ||
-    event?.detail?.song ||
-    event?.detail;
+    event?.detail?.track || event?.detail?.song || event?.detail;
 
   if (isObject(track)) {
     preloadArtwork(track);
@@ -3023,35 +2534,12 @@ function handlePreloadArtwork(event) {
 }
 
 function bindApplicationEvents() {
-  listen(
-    window,
-    'shunel:track-change',
-    handleTrackChange
-  );
-
-  listen(
-    window,
-    'shunel:play-request',
-    handlePlayRequest
-  );
-
-  listen(
-    window,
-    'shunel:playback-state',
-    handlePlaybackState
-  );
-
-  listen(
-    window,
-    'shunel:mods-changed',
-    handleModsChanged
-  );
-
-  listen(
-    window,
-    'shunel:preload-artwork',
-    handlePreloadArtwork
-  );
+  listen(window, 'shunel:track-change', handleTrackChange);
+  listen(window, 'shunel:play-request', handlePlayRequest);
+  listen(window, 'shunel:playback-state', handlePlaybackState);
+  listen(window, 'shunel:mods-changed', handleModsChanged);
+  listen(window, 'shunel:preload-artwork', handlePreloadArtwork);
+  listen(window, 'pagehide', flushArtistCache);
 }
 
 /* =========================================================
@@ -3059,10 +2547,7 @@ function bindApplicationEvents() {
    ========================================================= */
 
 export function initArtwork() {
-  if (
-    initialized &&
-    !destroyed
-  ) {
+  if (initialized && !destroyed) {
     return true;
   }
 
@@ -3074,15 +2559,10 @@ export function initArtwork() {
   initialized = true;
 
   prepareAccessibility();
-
   observeArtworkElements();
-
   bindApplicationEvents();
 
-  const currentTrack =
-    window.currentTrack ||
-    window.currentSong ||
-    null;
+  const currentTrack = window.currentTrack || window.currentSong || null;
 
   if (isObject(currentTrack)) {
     loadArtwork(currentTrack).catch(error => {
@@ -3092,13 +2572,7 @@ export function initArtwork() {
     });
   }
 
-  safeDispatch(
-    'shunel:artwork-initialized',
-    {
-      version: VERSION
-    }
-  );
-
+  safeDispatch('shunel:artwork-initialized', { version: VERSION });
   return true;
 }
 
@@ -3111,58 +2585,33 @@ export function destroyArtwork() {
   initialized = false;
 
   cancelActiveRequest();
+  flushArtistCache();
 
   if (visualRafId) {
     cancelAnimationFrame(visualRafId);
     visualRafId = 0;
   }
 
-  /*
-   * Detener observador del DOM.
-   */
-
   if (mutationObserver) {
     mutationObserver.disconnect();
     mutationObserver = null;
   }
 
-  /*
-   * Eliminar eventos globales.
-   */
-
   for (const item of boundEvents) {
-    item.target.removeEventListener(
-      item.eventName,
-      item.handler
-    );
+    item.target.removeEventListener(item.eventName, item.handler);
   }
-
   boundEvents = [];
 
-  /*
-   * Eliminar eventos de cada portada conocida.
-   */
-
-  for (const element of visualElements) {
+  for (const element of [...visualElements]) {
     unbindGestureEvents(element);
   }
-
-  /*
-   * Cancelar solicitudes compartidas.
-   */
 
   for (const request of albumRequests.values()) {
     request.controller?.abort();
   }
-
   for (const request of artistRequests.values()) {
     request.controller?.abort();
   }
-
-  /*
-   * Cancelar precargas.
-   */
-
   for (const request of preloadRequests.values()) {
     request.controller?.abort();
   }
@@ -3172,18 +2621,13 @@ export function destroyArtwork() {
   preloadRequests.clear();
 
   activeController = null;
+  activeLoadPromise = null;
   activeColorController = null;
-
-  activePointer = null;
+  sharedCanvas = null;
 
   visualElements.clear();
 
-  safeDispatch(
-    'shunel:artwork-destroyed',
-    {
-      version: VERSION
-    }
-  );
+  safeDispatch('shunel:artwork-destroyed', { version: VERSION });
 }
 
 /* =========================================================
@@ -3193,48 +2637,31 @@ export function destroyArtwork() {
 export function getArtworkState() {
   return {
     version: VERSION,
-
     artwork: activeArtwork,
-
     source: activeArtworkSource,
-
     sourceLabel:
-      SOURCE_REGISTRY[activeArtworkSource]?.label ||
-      activeArtworkSource,
-
+      SOURCE_REGISTRY[activeArtworkSource]?.label || activeArtworkSource,
     priority: activeAppliedPriority,
-
     track: activeTrack,
-
     requestId: activeRequestId,
-
     requestKey: activeRequestKey,
-
     playing: isPlaying,
-
     initialized,
-
     destroyed,
-
     color: activeSongColor,
-
     secondaryColor: activeSecondaryColor,
-
     metrics: {
       ...metrics,
-      sourceUsage: {
-        ...metrics.sourceUsage
-      }
+      sourceUsage: { ...metrics.sourceUsage }
     },
-
     cache: {
+      resolved: resolvedArtworkCache.size,
       colors: songColorCache.size,
       artists: Object.keys(readArtistCache()).length,
       albumRequests: albumRequests.size,
       artistRequests: artistRequests.size,
       preloadRequests: preloadRequests.size
     },
-
     timing: {
       lastArtworkUpdate,
       lastColorUpdate,
@@ -3250,11 +2677,7 @@ export function getArtworkState() {
 
 if (typeof window !== 'undefined') {
   if (document.readyState === 'loading') {
-    document.addEventListener(
-      'DOMContentLoaded',
-      initArtwork,
-      { once: true }
-    );
+    document.addEventListener('DOMContentLoaded', initArtwork, { once: true });
   } else {
     initArtwork();
   }
