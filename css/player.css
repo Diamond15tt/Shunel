@@ -1133,12 +1133,8 @@ body.is-playing .full-player-art-frame {
 ========================================================= */
 
 .youtube-stage {
-  position: fixed;
-  width: 1px;
-  height: 1px;
-  opacity: .001;
-  pointer-events: none;
-  overflow: hidden;
+  width: min(100%, 560px);
+  margin: 18px auto 0;
 }
 
 .youtube-frame-wrap {
@@ -1912,4 +1908,44 @@ html.is-radio .player-dock {
 
 .full-player-options {
   padding-bottom: calc(10px + var(--player-safe-bottom));
+}
+
+/* =========================================================
+   17. MODO VIDEO EN REPRODUCTOR COMPLETO
+========================================================= */
+
+#fullVideoToggle.active {
+  color: #ffffff;
+  background: color-mix(in srgb, var(--song-color) 42%, rgba(255, 255, 255, .16));
+  border-color: rgba(255, 255, 255, .36);
+  box-shadow: 0 0 18px -4px var(--song-color);
+}
+
+#fullPlayer.is-video-mode .full-player-art-frame {
+  background: #000000;
+}
+
+#fullPlayer.is-video-mode .full-player-art {
+  opacity: 0;
+}
+
+.youtube-stage.is-video-overlay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  box-shadow:
+    0 24px 54px rgba(0, 0, 0, .55),
+    0 0 0 1px rgba(255, 255, 255, .14);
+  pointer-events: auto;
+}
+
+.youtube-stage.is-video-overlay .section-heading,
+.youtube-stage.is-video-overlay .player-disclaimer {
+  display: none;
+}
+
+.youtube-stage.is-video-overlay .youtube-frame-wrap {
+  width: 100%;
+  border-radius: 0;
 }

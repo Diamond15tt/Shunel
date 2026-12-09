@@ -310,12 +310,8 @@
 
     /* // ---------- 8.8 Escenario de YouTube: estados de carga / error ---------- */
     .youtube-stage {
-      position: fixed;
-      width: 1px;
-      height: 1px;
-      opacity: 0.001;
-      pointer-events: none;
-      overflow: hidden;
+      width: min(100%, 560px);
+      margin: 18px auto 0;
     }
 
     .youtube-frame-wrap[data-state="loading"] {
@@ -672,6 +668,10 @@
         <path d="M10 14 21 3"/>
       </symbol>
 
+            <symbol id="icon-video" viewBox="0 0 24 24">
+        <rect x="2.5" y="5" width="14" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <path d="M16.5 10l5-3v10l-5-3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      </symbol>
       <symbol id="icon-lyrics" viewBox="0 0 24 24">
         <path d="M4 6h16M4 10h16M4 14h10M4 18h6"/>
       </symbol>
@@ -1038,6 +1038,9 @@
         <span aria-hidden="true">REPRODUCIENDO</span>
 
         <div class="full-player-header-actions">
+          <button class="icon-button" id="fullVideoToggle" type="button" aria-label="Cambiar a video" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-video"/></svg>
+          </button>
           <!-- // Ir a la letra -->
           <button class="icon-button" id="openLyricsButton" type="button" aria-label="Ver letra de la canción" aria-controls="view-lyrics">
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-lyrics"/></svg>

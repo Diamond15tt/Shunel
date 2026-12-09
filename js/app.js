@@ -2458,15 +2458,60 @@ function ensureFullPlayerRoot() {
   return fullPlayer;
 }
 
+let fullVideoMode = false;
+
 function hideYouTubeStageFromFlow() {
+  // Mantiene #youtubeStage visible con tamaño real para preservar reproducción en segundo plano en iOS
   const ytStage = document.getElementById("youtubeStage");
   if (!ytStage) return;
-  ytStage.style.position = "fixed";
-  ytStage.style.width = "1px";
-  ytStage.style.height = "1px";
-  ytStage.style.opacity = "0.001";
-  ytStage.style.pointerEvents = "none";
-  ytStage.style.overflow = "hidden";
+  ytStage.style.removeProperty("opacity");
+  ytStage.style.removeProperty("pointer-events");
+}
+
+function syncVideoOverlayPosition() {
+  const ytStage = document.getElementById("youtubeStage");
+  const fullPlayer = document.getElementById("fullPlayer");
+  const artFrame = document.querySelector(".full-player-art-frame");
+  const toggleBtn = document.getElementById("fullVideoToggle");
+  if (!ytStage) return;
+
+  const active = Boolean(fullVideoMode && ui.state?.fullPlayerOpen && artFrame);
+  fullPlayer?.classList.toggle("is-video-mode", active);
+  ytStage.classList.toggle("is-video-overlay", active);
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("active", fullVideoMode);
+    toggleBtn.setAttribute("aria-pressed", String(fullVideoMode));
+    toggleBtn.setAttribute("aria-label", fullVideoMode ? "Volver a portada" : "Cambiar a video");
+  }
+
+  if (active) {
+    const rect = artFrame.getBoundingClientRect();
+    if (rect.width > 40 && rect.height > 40) {
+      ytStage.style.setProperty("position", "fixed", "important");
+      ytStage.style.setProperty("top", `${Math.round(rect.top)}px`, "important");
+      ytStage.style.setProperty("left", `${Math.round(rect.left)}px`, "important");
+      ytStage.style.setProperty("width", `${Math.round(rect.width)}px`, "important");
+      ytStage.style.setProperty("height", `${Math.round(rect.height)}px`, "important");
+      ytStage.style.setProperty("margin", "0", "important");
+      ytStage.style.setProperty("z-index", "10002", "important");
+      ytStage.style.setProperty("border-radius", getComputedStyle(artFrame).borderRadius || "22px", "important");
+      ytStage.style.setProperty("overflow", "hidden", "important");
+      return;
+    }
+  }
+
+  ["position", "top", "left", "width", "height", "margin", "z-index", "border-radius", "overflow"].forEach(prop => {
+    ytStage.style.removeProperty(prop);
+  });
+}
+
+function toggleFullVideoMode(force) {
+  fullVideoMode = typeof force === "boolean" ? force : !fullVideoMode;
+  syncVideoOverlayPosition();
+  if (fullVideoMode) {
+    requestAnimationFrame(syncVideoOverlayPosition);
+    setTimeout(syncVideoOverlayPosition, 320);
+  }
 }
 
 function syncFullPlayerDOM(open) {
@@ -2511,11 +2556,16 @@ function openFullPlayer() {
   }
   ui.toggleFullPlayer(true);
   syncFullPlayerDOM(true);
+  if (fullVideoMode) {
+    requestAnimationFrame(syncVideoOverlayPosition);
+    setTimeout(syncVideoOverlayPosition, 350);
+  }
 }
 
 function closeFullPlayer() {
   ui.toggleFullPlayer(false);
   syncFullPlayerDOM(false);
+  syncVideoOverlayPosition();
   if (lastFullPlayerTrigger?.isConnected) {
     requestAnimationFrame(() => lastFullPlayerTrigger?.focus?.());
   }
@@ -2591,6 +2641,10 @@ function bindFullPlayerGestures() {
 
 function bindFullPlayerEvents() {
   document.getElementById("closeFullPlayer")?.addEventListener("click", closeFullPlayer);
+  document.getElementById("fullVideoToggle")?.addEventListener("click", () => toggleFullVideoMode());
+  window.addEventListener("resize", () => {
+    if (fullVideoMode && ui.state?.fullPlayerOpen) syncVideoOverlayPosition();
+  });
 
   document.getElementById("openNativePlayer")?.addEventListener("click", () => {
     if (!currentTrack?.videoId) {
