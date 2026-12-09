@@ -1947,5 +1947,9 @@ html.is-radio .player-dock {
 
 .youtube-stage.is-video-overlay .youtube-frame-wrap {
   width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  max-height: 100%;
+  margin: auto;
   border-radius: 0;
 }

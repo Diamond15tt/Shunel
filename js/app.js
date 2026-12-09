@@ -2460,12 +2460,18 @@ function ensureFullPlayerRoot() {
 
 let fullVideoMode = false;
 
-function hideYouTubeStageFromFlow() {
-  // Mantiene #youtubeStage visible con tamaño real para preservar reproducción en segundo plano en iOS
+function ensureYouTubeStageRoot() {
   const ytStage = document.getElementById("youtubeStage");
+  if (ytStage && ytStage.parentElement !== document.body) {
+    document.body.appendChild(ytStage);
+  }
+  return ytStage;
+}
+
+function hideYouTubeStageFromFlow() {
+  const ytStage = ensureYouTubeStageRoot();
   if (!ytStage) return;
-  ytStage.style.removeProperty("opacity");
-  ytStage.style.removeProperty("pointer-events");
+  syncVideoOverlayPosition();
 }
 
 function syncVideoOverlayPosition() {
@@ -2487,22 +2493,38 @@ function syncVideoOverlayPosition() {
   if (active) {
     const rect = artFrame.getBoundingClientRect();
     if (rect.width > 40 && rect.height > 40) {
+      ytStage.inert = false;
+      ytStage.removeAttribute("aria-hidden");
       ytStage.style.setProperty("position", "fixed", "important");
       ytStage.style.setProperty("top", `${Math.round(rect.top)}px`, "important");
       ytStage.style.setProperty("left", `${Math.round(rect.left)}px`, "important");
+      ytStage.style.setProperty("bottom", "auto", "important");
       ytStage.style.setProperty("width", `${Math.round(rect.width)}px`, "important");
       ytStage.style.setProperty("height", `${Math.round(rect.height)}px`, "important");
       ytStage.style.setProperty("margin", "0", "important");
       ytStage.style.setProperty("z-index", "10002", "important");
+      ytStage.style.setProperty("opacity", "1", "important");
+      ytStage.style.setProperty("visibility", "visible", "important");
+      ytStage.style.setProperty("pointer-events", "auto", "important");
       ytStage.style.setProperty("border-radius", getComputedStyle(artFrame).borderRadius || "22px", "important");
       ytStage.style.setProperty("overflow", "hidden", "important");
       return;
     }
   }
 
-  ["position", "top", "left", "width", "height", "margin", "z-index", "border-radius", "overflow"].forEach(prop => {
-    ytStage.style.removeProperty(prop);
-  });
+  // En reposo: tamaño real 320x180 detrás del fondo para conservar segundo plano en iOS
+  ytStage.style.setProperty("position", "fixed", "important");
+  ytStage.style.setProperty("top", "auto", "important");
+  ytStage.style.setProperty("left", "0", "important");
+  ytStage.style.setProperty("bottom", "0", "important");
+  ytStage.style.setProperty("width", "320px", "important");
+  ytStage.style.setProperty("height", "180px", "important");
+  ytStage.style.setProperty("margin", "0", "important");
+  ytStage.style.setProperty("z-index", "-1", "important");
+  ytStage.style.setProperty("opacity", "0.02", "important");
+  ytStage.style.setProperty("pointer-events", "none", "important");
+  ytStage.style.setProperty("border-radius", "0", "important");
+  ytStage.style.setProperty("overflow", "hidden", "important");
 }
 
 function toggleFullVideoMode(force) {
