@@ -282,65 +282,117 @@ try {
 
 let artworkColorRequest = 0;
 
-function setFullPlayerBackground(track) {
+function applySongColor(color) {
+  const fullPlayer = document.getElementById("fullPlayer");
+  if (fullPlayer) fullPlayer.style.setProperty("--song-color", color);
+  document.documentElement.style.setProperty("--song-color", color);
+}
+
+function syncThumbnailCropFlag(url) {
+  const thumb = document.getElementById("fullPlayerThumbnail");
+  if (!thumb) return;
+  const isYt = /(?:ytimg\.com|youtube\.com)/i.test(String(url || ""));
+  thumb.dataset.ytThumb = isYt ? "1" : "0";
+}
+
+function extractVibrantColorFromImage(image) {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("Canvas no disponible");
+  canvas.width = 32;
+  canvas.height = 32;
+  context.drawImage(image, 0, 0, 32, 32);
+  const pixels = context.getImageData(0, 0, 32, 32).data;
+
+  let weightedR = 0, weightedG = 0, weightedB = 0, totalWeight = 0;
+  let fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackCount = 0;
+
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128) continue;
+    const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+    fallbackR += r; fallbackG += g; fallbackB += b; fallbackCount++;
+
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    if (max < 22 || min > 238) continue;
+
+    const saturation = max === 0 ? 0 : (max - min) / max;
+    const lumaWeight = 1 - Math.abs(luma - 0.48) * 1.1;
+    const weight = Math.max(0.15, saturation * 2.8 + Math.max(0, lumaWeight));
+
+    weightedR += r * weight;
+    weightedG += g * weight;
+    weightedB += b * weight;
+    totalWeight += weight;
+  }
+
+  if (!totalWeight && !fallbackCount) throw new Error("Sin colores");
+  let useR = totalWeight ? weightedR / totalWeight : fallbackR / fallbackCount;
+  let useG = totalWeight ? weightedG / totalWeight : fallbackG / fallbackCount;
+  let useB = totalWeight ? weightedB / totalWeight : fallbackB / fallbackCount;
+
+  // Ajuste tipo Spotify: mantiene saturación pero evita fondos cegadores
+  const avg = (useR + useG + useB) / 3;
+  const scale = avg > 175 ? 0.62 : avg > 130 ? 0.78 : avg < 45 ? 1.25 : 0.94;
+  useR = Math.min(235, Math.round(useR * scale));
+  useG = Math.min(235, Math.round(useG * scale));
+  useB = Math.min(235, Math.round(useB * scale));
+  return `rgb(${useR}, ${useG}, ${useB})`;
+}
+
+async function setFullPlayerBackground(track) {
   const fullPlayer = document.getElementById("fullPlayer");
   if (!fullPlayer || !track) return;
 
+  const artUrl = getTrackArtwork(track);
+  syncThumbnailCropFlag(artUrl);
+
   if (reducedTransparency?.matches) {
-    fullPlayer.style.setProperty("--song-color", "#1a1a1a");
+    applySongColor("#1a1a1a");
     return;
   }
 
-  const artUrl = getTrackArtwork(track);
   if (artworkColorCache.has(artUrl)) {
-    fullPlayer.style.setProperty("--song-color", artworkColorCache.get(artUrl));
+    applySongColor(artworkColorCache.get(artUrl));
     return;
   }
 
   const requestId = ++artworkColorRequest;
-  const image = new Image();
-  image.crossOrigin = "anonymous";
-  image.decoding = "async";
+  let objectUrl = "";
 
-  image.onload = () => {
-    if (requestId !== artworkColorRequest) return;
-    try {
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) throw new Error("Canvas no disponible");
-      canvas.width = 24;
-      canvas.height = 24;
-      context.drawImage(image, 0, 0, 24, 24);
-      const pixels = context.getImageData(0, 0, 24, 24).data;
-      let red = 0, green = 0, blue = 0, count = 0;
-      let fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackCount = 0;
-
-      for (let i = 0; i < pixels.length; i += 4) {
-        if (pixels[i + 3] < 128) continue;
-        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
-        fallbackR += r; fallbackG += g; fallbackB += b; fallbackCount++;
-        const max = Math.max(r, g, b), min = Math.min(r, g, b);
-        if (max < 24 || min > 235) continue;
-        red += r; green += g; blue += b; count++;
+  try {
+    // fetch con mode:"cors" evita reutilizar la caché sin CORS de <img>
+    let srcToLoad = artUrl;
+    if (/^https?:\/\//i.test(artUrl)) {
+      const resp = await fetch(artUrl, { mode: "cors", cache: "no-store" });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        objectUrl = URL.createObjectURL(blob);
+        srcToLoad = objectUrl;
       }
-
-      if (!count && !fallbackCount) throw new Error("Sin colores");
-      const useR = count ? red / count : fallbackR / fallbackCount;
-      const useG = count ? green / count : fallbackG / fallbackCount;
-      const useB = count ? blue / count : fallbackB / fallbackCount;
-      const scale = (useR + useG + useB) / 3 > 150 ? 0.65 : 0.85;
-      const color = `rgb(${Math.round(useR * scale)}, ${Math.round(useG * scale)}, ${Math.round(useB * scale)})`;
-      if (artworkColorCache.size > 40) artworkColorCache.clear();
-      artworkColorCache.set(artUrl, color);
-      fullPlayer.style.setProperty("--song-color", color);
-    } catch {
-      fullPlayer.style.setProperty("--song-color", "#242424");
     }
-  };
-  image.onerror = () => {
-    if (requestId === artworkColorRequest) fullPlayer.style.setProperty("--song-color", "#242424");
-  };
-  image.src = artUrl;
+
+    const image = new Image();
+    if (!objectUrl) image.crossOrigin = "anonymous";
+    image.decoding = "async";
+
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = srcToLoad;
+    });
+
+    if (requestId !== artworkColorRequest) return;
+    const color = extractVibrantColorFromImage(image);
+    if (artworkColorCache.size > 40) artworkColorCache.clear();
+    artworkColorCache.set(artUrl, color);
+    applySongColor(color);
+  } catch {
+    if (requestId === artworkColorRequest) applySongColor("#242424");
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 document.addEventListener("shunel:artwork-updated", event => {

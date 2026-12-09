@@ -1021,6 +1021,8 @@
          // ============================================================== -->
     <section class="full-player" id="fullPlayer" role="dialog" aria-modal="true" tabindex="-1" aria-labelledby="fullPlayerTitle" aria-describedby="fullPlayerChannel" aria-hidden="true" inert>
 
+      <div class="full-player-grabber" aria-hidden="true"></div>
+
       <div class="full-player-header">
 
         <button class="icon-button" id="closeFullPlayer" type="button" aria-label="Cerrar reproductor">
@@ -1029,25 +1031,25 @@
 
         <span aria-hidden="true">REPRODUCIENDO</span>
 
-        <!-- // Ir a la letra -->
-        <button class="icon-button" id="openLyricsButton" type="button" aria-label="Ver letra de la canción" aria-controls="view-lyrics">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-lyrics"/></svg>
-        </button>
+        <div class="full-player-header-actions">
+          <!-- // Ir a la letra -->
+          <button class="icon-button" id="openLyricsButton" type="button" aria-label="Ver letra de la canción" aria-controls="view-lyrics">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-lyrics"/></svg>
+          </button>
 
-        <!-- // Abre youtube.com: el iframe embebido no permite PiP programático desde Shunel -->
-        <button class="icon-button" id="openNativePlayer" type="button" aria-label="Abrir en YouTube para usar imagen en imagen">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-external"/></svg>
-        </button>
-
-        <button class="icon-button" id="fullPlayerQueue" type="button" aria-label="Abrir cola" aria-controls="queuePanel" aria-expanded="false">
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-queue"/></svg>
-        </button>
+          <!-- // Abre youtube.com: el iframe embebido no permite PiP programático desde Shunel -->
+          <button class="icon-button" id="openNativePlayer" type="button" aria-label="Abrir en YouTube para usar imagen en imagen">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#icon-external"/></svg>
+          </button>
+        </div>
 
       </div>
 
       <div class="full-player-content">
 
-        <img id="fullPlayerThumbnail" src="/assets/placeholder.svg" alt="Portada de la canción" class="full-player-art" width="480" height="480" decoding="async" draggable="false">
+        <div class="full-player-art-frame">
+          <img id="fullPlayerThumbnail" src="/assets/placeholder.svg" alt="Portada de la canción" class="full-player-art" width="480" height="480" decoding="async" draggable="false">
+        </div>
 
         <!-- // Visualizador decorativo (rAF + DPR limitado). Ver nota en el script 21 -->
         <canvas class="shunel-visualizer" id="shunelVisualizer" width="320" height="32" aria-hidden="true"></canvas>
@@ -1543,8 +1545,8 @@
       const canvas = $("#shunelVisualizer");
       const fullPlayer = $("#fullPlayer");
       const ctx = canvas?.getContext("2d", { alpha: true });
-      const BARS = 28;
-      const levels = new Float32Array(BARS).fill(0.08);
+      const BARS = 40;
+      const levels = new Float32Array(BARS).fill(0.1);
       const seeds = Float32Array.from({ length: BARS }, (_, i) => 0.6 + ((i * 7919) % 97) / 97);
       let enabled = readStore("shunel_visualizer_v1", "on") !== "off";
       let frame = 0;
@@ -1583,13 +1585,22 @@
         if (!ctx || !width) return;
         ctx.clearRect(0, 0, width, height);
         ctx.fillStyle = color;
-        const gap = 3;
-        const barWidth = (width - gap * (BARS - 1)) / BARS;
+        const gap = 3.5;
+        const barWidth = Math.max(2, Math.min(3.2, (width - gap * (BARS - 1)) / BARS));
+        const totalW = BARS * barWidth + (BARS - 1) * gap;
+        const startX = Math.max(0, (width - totalW) / 2);
         for (let i = 0; i < BARS; i++) {
-          const h = Math.max(2, Math.round(levels[i] * height));
-          const x = Math.round(i * (barWidth + gap));
-          ctx.globalAlpha = 0.35 + levels[i] * 0.65;
-          ctx.fillRect(x, Math.round((height - h) / 2), Math.max(1, Math.round(barWidth)), h);
+          const h = Math.max(3, Math.round(levels[i] * height));
+          const x = startX + i * (barWidth + gap);
+          const y = Math.round((height - h) / 2);
+          ctx.globalAlpha = 0.28 + levels[i] * 0.62;
+          if (typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(x, y, barWidth, h, barWidth / 2);
+            ctx.fill();
+          } else {
+            ctx.fillRect(x, y, barWidth, h);
+          }
         }
         ctx.globalAlpha = 1;
       }

@@ -1,23 +1,12 @@
 /* =========================================================
-   SHUNEL 4.0 — PLAYER SYSTEM (UNIFICADO)
+   SHUNEL 4.1 — PLAYER SYSTEM (SPOTIFY COLOR + POLISH)
    Liquid Glass / Editorial Dark · iOS · Mobile First
-
-   Fusión limpia de 3.0 + 3.1 en un solo archivo.
-   Conserva todos los selectores, IDs, clases y variables
-   existentes: no hay que tocar app.js, ui.js ni player.js.
-
-   Orden de lectura:
-   01 Tokens · 02 Reset e iconos · 03 Material de vidrio
-   04 Dock · 05 Reproductor completo · 06 Cola · 07 Módulos
-   08 Estados · 09 Foco · 10 Animaciones · 11 Responsive
-   12 Hover · 13 Preferencias de accesibilidad y fallbacks
 ========================================================= */
 
 /* =========================================================
    01. TOKENS
 ========================================================= */
 
-/* Registrada para poder animar el cambio de color de portada. */
 @property --song-color {
   syntax: "<color>";
   inherits: true;
@@ -34,25 +23,24 @@
   --player-border: rgba(255, 255, 255, .09);
   --player-border-light: rgba(255, 255, 255, .16);
 
-  /* Texto: un solo valor por rol; los nombres antiguos son alias
-     para no romper otros CSS que ya los usen. */
+  /* Texto */
   --player-text: #f7f7f7;
   --player-text-strong: var(--player-text);
-  --player-muted: #c2c2c2;
+  --player-muted: rgba(255, 255, 255, .74);
   --player-text-secondary: var(--player-muted);
   --player-subtle: #8a8a8a;
-  --player-eyebrow: rgba(255, 255, 255, .78);
+  --player-eyebrow: rgba(255, 255, 255, .8);
   --player-lyric: rgba(255, 255, 255, .38);
   --player-text-shadow: 0 1px 10px rgba(0, 0, 0, .28);
 
-  /* Acento: sigue al selector de color de la app */
+  /* Acento */
   --player-accent: var(--shunel-accent, #ffffff);
   --player-on-accent: var(--shunel-on-accent, #080808);
   --player-accent-soft: rgba(255, 255, 255, .12);
   --player-focus: var(--shunel-focus, #ffffff);
-  --player-track: rgba(255, 255, 255, .22);
+  --player-track: rgba(255, 255, 255, .24);
 
-  /* Liquid Glass (valores únicos; antes estaban duplicados) */
+  /* Liquid Glass */
   --pg-tint: rgba(28, 28, 30, .58);
   --pg-tint-strong: rgba(20, 20, 22, .76);
   --pg-sticky: rgba(20, 20, 22, .94);
@@ -60,21 +48,20 @@
   --pg-solid-button: #262626;
   --pg-blur: 22px;
   --pg-saturate: 165%;
-  --pg-rim: rgba(255, 255, 255, .26);
+  --pg-rim: rgba(255, 255, 255, .22);
   --pg-rim-soft: rgba(255, 255, 255, .08);
-  /* Borde especular único para dock, cola y menú (ver sección 03). */
   --pg-ring:
     inset 0 0 0 1px var(--pg-rim-soft),
     inset 0 1px 0 var(--pg-rim),
     inset 0 -1px 0 rgba(255, 255, 255, .03);
   --pg-inner: var(--pg-ring);
   --pg-button-glass:
-    linear-gradient(180deg, rgba(255, 255, 255, .13), rgba(255, 255, 255, .035));
-  --pg-button-fill: rgba(24, 24, 26, .36);
+    linear-gradient(180deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .03));
+  --pg-button-fill: rgba(20, 20, 22, .32);
   --pg-button-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, .2),
-    inset 0 0 0 1px rgba(255, 255, 255, .1),
-    0 5px 16px rgba(0, 0, 0, .24);
+    inset 0 1px 0 rgba(255, 255, 255, .16),
+    inset 0 0 0 1px rgba(255, 255, 255, .09),
+    0 5px 16px rgba(0, 0, 0, .22);
 
   /* Formas */
   --player-radius: 16px;
@@ -86,15 +73,11 @@
   --player-shadow: 0 12px 35px rgba(0, 0, 0, .38);
   --player-shadow-deep: 0 24px 70px rgba(0, 0, 0, .58);
 
-  /* Movimiento.
-     Las curvas van SOLAS y la duración se escribe en cada uso:
-     en 3.0 --player-spring incluía la duración y, al escribir
-     "transform .18s var(--player-spring)", la segunda duración
-     se leía como DELAY de .5 s (los botones respondían tarde). */
+  /* Movimiento */
   --dur-fast: .16s;
   --dur-base: .24s;
   --dur-slow: .42s;
-  --dur-color: .8s;
+  --dur-color: 1.05s;
   --player-ease-spring: cubic-bezier(.34, 1.36, .44, 1);
   --player-ease-out: cubic-bezier(.22, 1, .36, 1);
   --player-transition: var(--dur-base) cubic-bezier(.2, .8, .2, 1);
@@ -105,13 +88,9 @@
   --player-safe-top: env(safe-area-inset-top, 0px);
   --player-safe-left: env(safe-area-inset-left, 0px);
   --player-safe-right: env(safe-area-inset-right, 0px);
-  /* Si --nav-height no existe (o la página no carga su CSS) usamos 65px. */
   --player-nav-height: var(--nav-height, 65px);
   --player-dock-gap: 10px;
   --player-tap: 44px;
-
-  /* Unidad de alto de viewport: vh como respaldo, dvh si existe
-     (evita saltos con la barra de Safari). */
   --player-vh: 1vh;
 
   /* Tipografía */
@@ -123,31 +102,36 @@
   :root { --player-vh: 1dvh; }
 }
 
-/* Color dinámico de portada.
-   Los tokens derivados se calculan en dock y reproductor (donde llega
-   --song-color) con un respaldo sólido válido. Si el navegador no soporta
-   color-mix() se queda el respaldo, sin perder el fondo entero. */
+/* Color dinámico estilo Spotify para dock, reproductor y cola */
 .player-dock,
-.full-player {
+.full-player,
+.queue-panel {
+  --song-top: #1c1c1e;
+  --song-mid: #101012;
   --song-glow-top: rgba(255, 255, 255, .07);
   --song-glow-end: rgba(255, 255, 255, .04);
   --song-glow-side: rgba(255, 255, 255, .03);
-  --song-glow-dock: rgba(255, 255, 255, .05);
-  --song-glow-art: rgba(255, 255, 255, .12);
+  --song-glow-dock: rgba(255, 255, 255, .06);
+  --song-glow-art: rgba(255, 255, 255, .14);
+  --song-dock-tint: rgba(28, 28, 30, .66);
+  --song-queue-tint: rgba(20, 20, 22, .9);
   --player-accent-ring: rgba(255, 255, 255, .4);
 }
 
 @supports (color: color-mix(in srgb, red 50%, transparent)) {
   .player-dock,
-  .full-player {
-    /* Se oscurece la portada antes de usarla: así un color claro o muy
-       saturado nunca baja el contraste del texto blanco. */
-    --song-safe: color-mix(in oklab, var(--song-color) 75%, #000);
-    --song-glow-top: color-mix(in srgb, var(--song-safe) 70%, transparent);
-    --song-glow-end: color-mix(in srgb, var(--song-safe) 34%, transparent);
-    --song-glow-side: color-mix(in srgb, var(--song-safe) 22%, transparent);
-    --song-glow-dock: color-mix(in srgb, var(--song-safe) 38%, transparent);
-    --song-glow-art: color-mix(in srgb, var(--song-safe) 55%, transparent);
+  .full-player,
+  .queue-panel {
+    --song-safe: color-mix(in oklab, var(--song-color) 82%, #000);
+    --song-top: color-mix(in oklab, var(--song-color) 78%, #090909);
+    --song-mid: color-mix(in oklab, var(--song-color) 42%, #09090b);
+    --song-glow-top: color-mix(in srgb, var(--song-safe) 82%, transparent);
+    --song-glow-end: color-mix(in srgb, var(--song-safe) 46%, transparent);
+    --song-glow-side: color-mix(in srgb, var(--song-safe) 30%, transparent);
+    --song-glow-dock: color-mix(in srgb, var(--song-safe) 56%, transparent);
+    --song-glow-art: color-mix(in srgb, var(--song-color) 62%, transparent);
+    --song-dock-tint: color-mix(in oklab, var(--song-color) 38%, rgba(22, 22, 24, .78));
+    --song-queue-tint: color-mix(in oklab, var(--song-color) 34%, rgba(18, 18, 20, .92));
     --player-accent-ring: color-mix(in srgb, var(--player-accent) 40%, transparent);
   }
 }
@@ -168,8 +152,6 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Único !important del archivo: display de nuestras clases
-   (flex, grid…) no debe ganarle nunca al atributo [hidden]. */
 :where(.player-dock, .full-player, .queue-panel, .player-menu, .youtube-stage)[hidden],
 :where(.player-dock, .full-player, .queue-panel, .player-menu, .youtube-stage) [hidden] {
   display: none !important;
@@ -220,7 +202,6 @@
 .full-player-controls .play-button svg { width: 30px; height: 30px; }
 .full-player-options svg { width: 18px; height: 18px; }
 
-/* El triángulo de play va relleno. */
 .player-controls .play-button svg,
 .full-player-controls .play-button svg {
   stroke: currentColor;
@@ -231,7 +212,6 @@
    03. MATERIAL LIQUID GLASS
 ========================================================= */
 
-/* 3.1 Cuerpo de vidrio (superficies grandes) */
 .player-dock,
 .queue-panel,
 .player-menu {
@@ -240,16 +220,6 @@
   backdrop-filter: blur(var(--pg-blur)) saturate(var(--pg-saturate));
 }
 
-/* 3.2 Borde: un SOLO sistema.
-   Se eliminan el borde plano de 3.1 y el ::before con máscara de 3.0
-   (se dibujaban uno encima del otro). El anillo especular vive en
-   box-shadow inset (--pg-ring): no se descuadra con overflow, no scrollea
-   con el contenido de la cola y no depende de mask-composite. */
-
-/* 3.3 Botones de vidrio: sin backdrop-filter propio.
-   Sobre el degradado del reproductor el blur no se nota y cada botón
-   costaba una capa de GPU; dentro de la cola el blur anidado ni siquiera
-   funciona. */
 .full-player-header .icon-button,
 .full-player-info .icon-button,
 .full-player-options button,
@@ -265,7 +235,6 @@
 ========================================================= */
 
 .player-dock {
-  /* Radios concéntricos: radio interior = radio dock − padding. */
   --dock-radius: 20px;
   --dock-pad: 8px;
   --dock-art: 46px;
@@ -274,7 +243,6 @@
   z-index: 50;
   left: calc(10px + var(--player-safe-left));
   right: calc(10px + var(--player-safe-right));
-  /* Separación limpia sobre la barra inferior; sin bordes que se monten. */
   bottom: calc(var(--player-nav-height) + var(--player-safe-bottom) + var(--player-dock-gap));
 
   min-height: 66px;
@@ -286,22 +254,19 @@
   overflow: hidden;
 
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .015) 46%, rgba(255, 255, 255, 0)),
-    radial-gradient(120% 140% at 0% 50%, var(--song-glow-dock), transparent 62%),
-    var(--pg-tint);
+    linear-gradient(180deg, rgba(255, 255, 255, .1), rgba(255, 255, 255, .02) 48%, rgba(0, 0, 0, .14)),
+    radial-gradient(130% 150% at 0% 50%, var(--song-glow-dock), transparent 68%),
+    var(--song-dock-tint);
   border: 0;
   border-radius: var(--dock-radius);
   box-shadow: var(--player-shadow), var(--pg-ring);
 
   cursor: pointer;
-  /* Sin will-change ni transform: no mantiene una capa permanente en iOS
-     y el centrado en escritorio no depende de transform. */
   transition:
     opacity var(--dur-base) ease,
     --song-color var(--dur-color) ease;
 }
 
-/* Reflejo de luz superior */
 .player-dock::after {
   content: "";
   position: absolute;
@@ -313,7 +278,6 @@
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .34), transparent);
 }
 
-/* Canción actual */
 .now-playing {
   position: relative;
   z-index: 1;
@@ -351,8 +315,6 @@
   transition: opacity var(--dur-base) ease;
 }
 
-/* Un único feedback de pulsación (antes: dock, portada y texto
-   reaccionaban a la vez y se pisaban). */
 .now-playing:active .current-art {
   transform: scale(.95);
   opacity: .85;
@@ -385,7 +347,6 @@
 
 .favorite-current { display: none; }
 
-/* Controles del dock */
 .player-center {
   position: relative;
   z-index: 2;
@@ -439,8 +400,6 @@
 .player-extra,
 .expand-player { display: none; }
 
-/* Botón de play (dock y reproductor completo).
-   Fondo = acento y texto = on-accent: contraste garantizado por la app. */
 .player-controls .play-button,
 .full-player-controls .play-button {
   position: relative;
@@ -475,8 +434,6 @@
   box-shadow: 0 0 0 6px rgba(255, 255, 255, .08);
 }
 
-/* Aro de carga: 3px por fuera del botón. El dock tiene ≥7px de padding
-   y ≥9px de margen vertical, así que overflow:hidden no lo recorta. */
 .play-button.is-loading::after {
   content: "";
   position: absolute;
@@ -490,11 +447,10 @@
 
 .play-button.is-loading svg { opacity: .55; }
 
-/* Progreso del dock: pegado al borde inferior, 3px */
 .player-dock .progress-row {
   position: absolute;
-  left: 14px;
-  right: 14px;
+  left: 16px;
+  right: 16px;
   bottom: 0;
   width: auto;
   height: 3px;
@@ -508,9 +464,6 @@
 
 .player-dock .progress-row span { display: none; }
 
-/* Relleno con --progress (lo pone index.html). Se pinta solo en el
-   input para que WebKit y Firefox se vean igual; el track y el thumb
-   nativos quedan invisibles. */
 .player-dock .progress-row input {
   position: absolute;
   inset: 0;
@@ -528,26 +481,16 @@
   pointer-events: none;
 }
 
-.player-dock .progress-row input::-webkit-slider-runnable-track {
-  height: 3px;
-  background: transparent;
-}
-
+.player-dock .progress-row input::-webkit-slider-runnable-track { height: 3px; background: transparent; }
 .player-dock .progress-row input::-webkit-slider-thumb {
-  width: 0;
-  height: 3px;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  border: 0;
+  width: 0; height: 3px; appearance: none; -webkit-appearance: none; background: transparent; border: 0;
 }
-
 .player-dock .progress-row input::-moz-range-track { height: 3px; background: transparent; }
 .player-dock .progress-row input::-moz-range-progress { height: 3px; background: transparent; }
 .player-dock .progress-row input::-moz-range-thumb { width: 0; height: 0; border: 0; background: transparent; }
 
 /* =========================================================
-   05. REPRODUCTOR COMPLETO
+   05. REPRODUCTOR COMPLETO (TONO SPOTIFY + POLISH)
 ========================================================= */
 
 .full-player {
@@ -555,38 +498,27 @@
   z-index: 200;
   inset: 0;
   width: 100%;
-  /* inset:0 ya da la altura visible; dvh la ajusta cuando Safari
-     muestra u oculta su barra. No hace falta -webkit-fill-available. */
   height: 100%;
 
   display: flex;
   flex-direction: column;
 
-  /* Las safe areas se aplican UNA vez, aquí (3.1 las duplicaba en el
-     contenido). */
   padding:
-    calc(10px + var(--player-safe-top))
+    calc(12px + var(--player-safe-top))
     calc(20px + var(--player-safe-right))
-    calc(18px + var(--player-safe-bottom))
+    calc(22px + var(--player-safe-bottom))
     calc(20px + var(--player-safe-left));
 
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* Scrollbar oculta ⇒ no se reserva scrollbar-gutter (evita un hueco
-     asimétrico en escritorio). */
   scrollbar-width: none;
 
-  /* Capas: velo oscuro (garantiza contraste del texto con cualquier
-     portada), tres brillos de color y base. El velo va dentro del propio
-     fondo: el ::before fixed de 3.1 quedaba atrapado por contain:layout
-     y no cubría el contenido al hacer scroll. */
+  /* Fondo tipo Spotify: tiñe todo el reproductor con el color de la portada */
   background:
-    linear-gradient(180deg, rgba(0, 0, 0, .04), rgba(0, 0, 0, .18) 58%, rgba(0, 0, 0, .34)),
-    radial-gradient(110% 62% at 50% 0%, var(--song-glow-top), transparent 74%),
-    radial-gradient(90% 50% at 100% 100%, var(--song-glow-end), transparent 72%),
-    radial-gradient(80% 50% at 0% 85%, var(--song-glow-side), transparent 70%),
-    var(--player-bg);
+    radial-gradient(120% 70% at 50% 0%, var(--song-glow-top), transparent 72%),
+    radial-gradient(95% 55% at 100% 100%, var(--song-glow-end), transparent 75%),
+    linear-gradient(180deg, var(--song-top) 0%, var(--song-mid) 52%, #09090b 100%);
 
   opacity: 0;
   visibility: hidden;
@@ -613,7 +545,17 @@
   transform: none;
 }
 
-/* Cabecera */
+/* Pill superior de gesto */
+.full-player-grabber {
+  width: 38px;
+  height: 4px;
+  margin: 0 auto 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .28);
+  flex: none;
+}
+
+/* Cabecera simétrica (REPRODUCIENDO centrado) */
 .full-player-header {
   position: relative;
   z-index: 2;
@@ -621,33 +563,43 @@
   width: 100%;
   max-width: 460px;
   min-height: var(--player-tap);
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  margin: 0 auto 14px;
+  margin: 0 auto 12px;
+}
+
+.full-player-header > #closeFullPlayer {
+  justify-self: start;
 }
 
 .full-player-header > span {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   text-align: center;
   color: var(--player-eyebrow);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 1.35px;
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 1.45px;
   text-transform: uppercase;
   text-shadow: var(--player-text-shadow);
+}
+
+.full-player-header-actions {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .full-player-header .icon-button,
 .full-player-info .icon-button,
 .queue-header .icon-button {
-  width: var(--player-tap);
-  height: var(--player-tap);
+  width: 40px;
+  height: 40px;
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -674,42 +626,50 @@
   max-width: 400px;
   display: flex;
   flex-direction: column;
-  gap: clamp(15px, calc(2.8 * var(--player-vh)), 24px);
+  gap: clamp(13px, calc(2.4 * var(--player-vh)), 22px);
   margin: auto;
 }
 
-/* Portada.
-   Cada efecto usa su propia propiedad: scale (respirar), translate
-   (entrada) y transform (sin usar). No se pisan entre sí. */
-.full-player-art {
+/* Marco cuadrado de portada: recorta franjas negras de YouTube */
+.full-player-art-frame {
   position: relative;
-  display: block;
-  width: min(100%, calc(43 * var(--player-vh)), 430px);
-  max-width: 100%;
-  height: auto;
+  width: min(100%, calc(42 * var(--player-vh)), 420px);
   aspect-ratio: 1 / 1;
   margin: 0 auto;
-  object-fit: cover;
-  border: 0;
+  overflow: hidden;
   border-radius: var(--player-radius-art);
   background: #181818;
   box-shadow:
     0 24px 54px rgba(0, 0, 0, .48),
-    0 0 0 1px rgba(255, 255, 255, .08);
-  scale: .86;
+    0 0 0 1px rgba(255, 255, 255, .1);
+  scale: .9;
   transition:
     scale .6s var(--player-ease-spring),
-    box-shadow .6s var(--player-ease-out),
-    border-radius var(--dur-base) ease,
+    box-shadow .6s var(--player-ease-out);
+}
+
+body.is-playing .full-player-art-frame {
+  scale: 1;
+  box-shadow:
+    0 28px 66px rgba(0, 0, 0, .54),
+    0 10px 38px var(--song-glow-art),
+    0 0 0 1px rgba(255, 255, 255, .12);
+}
+
+.full-player-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 0;
+  transition:
+    transform var(--dur-base) ease,
     opacity var(--dur-base) ease;
 }
 
-body.is-playing .full-player-art {
-  scale: 1;
-  box-shadow:
-    0 28px 64px rgba(0, 0, 0, .52),
-    0 8px 32px var(--song-glow-art),
-    0 0 0 1px rgba(255, 255, 255, .09);
+/* Zoom sutil solo en miniaturas de YouTube 4:3 para eliminar franjas negras */
+.full-player-art[data-yt-thumb="1"] {
+  transform: scale(1.34);
 }
 
 .full-player-art.is-loading { opacity: .6; }
@@ -738,10 +698,10 @@ body.is-playing .full-player-art {
   line-clamp: 2;
   color: var(--player-text);
   font-family: var(--player-display);
-  font-size: clamp(20px, 5.2vw, 26px);
+  font-size: clamp(19px, 5vw, 24px);
   font-weight: 800;
-  line-height: 1.18;
-  letter-spacing: -.65px;
+  line-height: 1.16;
+  letter-spacing: -.55px;
   text-wrap: balance;
   text-shadow: var(--player-text-shadow);
 }
@@ -780,8 +740,6 @@ body.is-playing .full-player-art {
 }
 
 .full-progress input {
-  /* Un solo grosor de pista y un solo tamaño de thumb: el thumb se
-     centra con (track − thumb) / 2 en WebKit. */
   --track-h: 5px;
   --thumb: 14px;
 
@@ -796,8 +754,6 @@ body.is-playing .full-player-art {
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
-  /* pan-y: se puede seguir haciendo scroll vertical empezando sobre la
-     barra; el arrastre horizontal sí mueve el slider. */
   touch-action: pan-y;
 }
 
@@ -849,7 +805,6 @@ body.is-playing .full-player-art {
   transition: opacity var(--dur-base) ease;
 }
 
-/* El thumb aparece al arrastrar o con teclado. */
 .full-progress input:active::-webkit-slider-thumb,
 .full-progress input:focus-visible::-webkit-slider-thumb { opacity: 1; }
 .full-progress input:active::-moz-range-thumb,
@@ -913,8 +868,8 @@ body.is-playing .full-player-art {
 }
 
 .full-player-controls .play-button {
-  width: 76px;
-  height: 76px;
+  width: 72px;
+  height: 72px;
   box-shadow:
     0 14px 34px rgba(0, 0, 0, .38),
     0 0 0 1px rgba(255, 255, 255, .12),
@@ -927,22 +882,24 @@ body.is-playing .full-player-art {
   opacity: 1;
 }
 
-/* Opciones (pastillas de vidrio) */
+/* Opciones inferiores con aire */
 .full-player-options {
   display: flex;
   justify-content: center;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  padding-top: 2px;
+  padding-bottom: max(6px, var(--player-safe-bottom));
 }
 
 .full-player-options button {
-  min-height: var(--player-tap);
+  min-height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 15px;
+  padding: 9px 16px;
   border-radius: 999px;
   color: #f0f0f0;
   font-size: 13px;
@@ -960,7 +917,6 @@ body.is-playing .full-player-art {
   background-color: rgba(255, 255, 255, .14);
 }
 
-/* Estado activo: alto contraste con acento / on-accent. */
 .full-player-options button.active,
 .full-player-options button[aria-pressed="true"],
 .full-player-options button[aria-expanded="true"] {
@@ -972,7 +928,7 @@ body.is-playing .full-player-art {
 }
 
 /* =========================================================
-   06. COLA (hoja de vidrio)
+   06. COLA (hoja de vidrio teñida con la portada)
 ========================================================= */
 
 .queue-panel {
@@ -986,26 +942,21 @@ body.is-playing .full-player-art {
   right: 0;
   bottom: 0;
   width: 100%;
-  max-height: calc(82 * var(--player-vh));
   max-height: min(calc(84 * var(--player-vh)), 760px);
 
   display: flex;
   flex-direction: column;
-
-  /* Sin padding superior/lateral: la cabecera sticky ocupa todo el ancho
-     y trae su propio padding. Así al scrollear no se corta el título. */
   padding: 0 0 calc(20px + var(--player-safe-bottom));
 
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  /* Para que scrollIntoView del item activo no quede bajo la cabecera. */
   scroll-padding-top: 96px;
 
   background:
     linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 30%),
-    var(--pg-tint-strong);
+    var(--song-queue-tint);
   border: 0;
   border-radius: 28px 28px 0 0;
   box-shadow: 0 -18px 50px rgba(0, 0, 0, .5), var(--pg-ring);
@@ -1018,7 +969,8 @@ body.is-playing .full-player-art {
   transition:
     opacity .26s ease,
     visibility .26s ease,
-    transform .4s var(--player-ease-out);
+    transform .4s var(--player-ease-out),
+    --song-color var(--dur-color) ease;
 }
 
 .queue-panel::-webkit-scrollbar { display: none; }
@@ -1030,10 +982,6 @@ body.is-playing .full-player-art {
   transform: translateY(0);
 }
 
-/* Cabecera sticky. El asa se dibuja DENTRO de la cabecera (antes era
-   .queue-panel::after, que scrolleaba y chocaba con el título).
-   Sin backdrop-filter propio: dentro de un padre con backdrop-filter no
-   desenfoca nada. El degradado inferior suaviza el corte de la lista. */
 .queue-header {
   position: sticky;
   top: 0;
@@ -1085,8 +1033,6 @@ body.is-playing .full-player-art {
   padding: 0 var(--queue-pr) 0 var(--queue-pl);
 }
 
-/* content-visibility por ITEM (en 3.1 estaba en la lista entera, donde
-   no ahorraba nada y recortaba focos y sombras). */
 .queue-item {
   --item-radius: 18px;
   --item-pad: 8px;
@@ -1186,13 +1132,13 @@ body.is-playing .full-player-art {
    07. MÓDULOS: YOUTUBE, LETRAS, VISUALIZADOR, TEMPORIZADOR, MENÚ
 ========================================================= */
 
-/* YouTube: sin contain:paint en el stage (recortaba la sombra del marco). */
 .youtube-stage {
-  position: relative;
-  width: 100%;
-  max-width: 1050px;
-  margin: 25px auto 110px;
-  padding: 0;
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: .001;
+  pointer-events: none;
+  overflow: hidden;
 }
 
 .youtube-frame-wrap {
@@ -1200,15 +1146,10 @@ body.is-playing .full-player-art {
   width: 100%;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  /* isolation corrige el recorte del iframe con border-radius en Safari. */
   isolation: isolate;
   border: 0;
   border-radius: 18px;
   background: #000000;
-  box-shadow:
-    0 16px 40px rgba(0, 0, 0, .45),
-    0 0 0 1px rgba(255, 255, 255, .08),
-    inset 0 1px 0 rgba(255, 255, 255, .12);
 }
 
 #youtubePlayerHost,
@@ -1222,9 +1163,6 @@ body.is-playing .full-player-art {
   background: #000000;
 }
 
-/* Letras.
-   Estados que pone el JS: .active, .pre-active, .far (y
-   data-lyrics-type="plain"). Solo se estilan, no se crean. */
 .player-lyrics {
   width: 100%;
   max-height: calc(60 * var(--player-vh));
@@ -1233,9 +1171,6 @@ body.is-playing .full-player-art {
   padding-block: clamp(24px, calc(7 * var(--player-vh)), 64px);
   overscroll-behavior: contain;
   scrollbar-width: none;
-  /* Porcentaje (no vh): deja libre la franja central del propio
-     contenedor. 42vh en cada lado dejaba un área útil negativa y
-     scrollIntoView centraba mal. */
   scroll-padding-block: 30%;
 }
 
@@ -1289,10 +1224,7 @@ body.is-playing .full-player-art {
   transform: none;
 }
 
-/* Visualizador.
-   Las barras miden 30px fijos y se animan con scaleY (compositor):
-   así no hace falta will-change: height ni se recalcula el layout en
-   cada frame. */
+/* Visualizador fino con bordes desvanecidos */
 .player-visualizer {
   display: flex;
   align-items: center;
@@ -1313,15 +1245,17 @@ body.is-playing .full-player-art {
 
 .full-player #shunelVisualizer {
   display: block;
-  width: 100%;
-  height: 32px;
-  opacity: .9;
+  width: min(100%, 320px);
+  height: 22px;
+  margin: 2px auto 0;
+  opacity: .85;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
   transition: opacity .4s ease;
 }
 
-body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
+body:not(.is-playing) .full-player #shunelVisualizer { opacity: .35; }
 
-/* Temporizador (estilo base en la sección 03) */
 .sleep-timer {
   display: flex;
   align-items: center;
@@ -1335,9 +1269,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   font-weight: 600;
 }
 
-/* Menú popover.
-   z-index: dock 50 < reproductor 200 < cola 300 < menú 400.
-   Radio 18 − padding 7 = 11 en los botones (concéntrico). */
 .player-menu {
   position: absolute;
   z-index: 400;
@@ -1378,8 +1309,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
    08. ESTADOS
 ========================================================= */
 
-/* :where() = especificidad 0: no pisa el position: fixed del dock,
-   del reproductor ni de la cola si reciben esta clase. */
 :where(.player-loading) {
   position: relative;
   overflow: hidden;
@@ -1394,8 +1323,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   pointer-events: none;
 }
 
-/* Activos: acento sobre fondo traslúcido. El play queda fuera porque su
-   fondo YA es el acento (texto acento sobre acento = invisible). */
 .player-controls button.active:not(.play-button),
 .full-player-controls button.active:not(.play-button) {
   color: var(--player-accent);
@@ -1403,32 +1330,23 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
 }
 
 /* =========================================================
-   09. FOCO (un solo sistema)
+   09. FOCO
 ========================================================= */
 
-/* El outline sigue el border-radius de cada elemento, así que no hace
-   falta un radio por componente ni sombras extra sobre botones que ya
-   tienen relieve. */
 :where(.player-dock, .full-player, .queue-panel, .player-menu) :focus-visible {
   outline: 2px solid var(--player-focus);
   outline-offset: 3px;
 }
 
 .play-button:focus-visible { outline-offset: 5px; }
-
-/* El item de la cola tiene content-visibility (recorta por fuera). */
 .queue-item:focus-visible { outline-offset: -2px; }
 
 /* =========================================================
    10. ANIMACIONES
-   Todas bajo no-preference: con movimiento reducido ni se declaran
-   (sin !important ni guerras de especificidad).
 ========================================================= */
 
 @media (prefers-reduced-motion: no-preference) {
-  /* Fill "backwards": al terminar manda el estilo normal. Con "both",
-     album-enter dejaba opacity:1 fija y .is-loading nunca se veía. */
-  .full-player.active .full-player-art {
+  .full-player.active .full-player-art-frame {
     animation: album-enter .5s var(--player-ease-out) backwards;
   }
 
@@ -1438,18 +1356,14 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   }
 
   .play-button.is-loading::after { animation: player-spin .8s linear infinite; }
-
   .player-loading:not(.player-dock)::after { animation: player-shimmer 1.4s infinite; }
-
   .song-changing { animation: song-change .26s var(--player-ease-out) backwards; }
-
   .player-menu { animation: menu-in .22s var(--player-ease-out); }
 
   .player-visualizer.is-playing span { animation: visualizer-wave .8s ease-in-out infinite alternate; }
   .player-visualizer.is-playing span:nth-child(2n) { animation-delay: .15s; }
   .player-visualizer.is-playing span:nth-child(3n) { animation-delay: .3s; }
 
-  /* En pausa las barras quedan quietas aunque conserven .is-playing. */
   body:not(.is-playing) .player-visualizer span {
     animation: none;
     transform: scaleY(.2);
@@ -1470,36 +1384,25 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   100% { transform: scale(1); }
 }
 
-@keyframes player-spin {
-  to { transform: rotate(360deg); }
-}
-
-@keyframes player-shimmer {
-  to { transform: translateX(100%); }
-}
-
+@keyframes player-spin { to { transform: rotate(360deg); } }
+@keyframes player-shimmer { to { transform: translateX(100%); } }
 @keyframes song-change {
   from { opacity: .5; transform: translateY(5px); }
   to   { opacity: 1;  transform: translateY(0); }
 }
-
 @keyframes menu-in {
   from { opacity: 0; transform: scale(.94) translateY(-4px); }
   to   { opacity: 1; transform: scale(1) translateY(0); }
 }
-
 @keyframes visualizer-wave {
   from { transform: scaleY(.2); opacity: .5; }
   to   { transform: scaleY(1);  opacity: 1; }
 }
 
 /* =========================================================
-   11. RESPONSIVE (de menor a mayor especificidad de contexto)
+   11. RESPONSIVE
 ========================================================= */
 
-/* Teléfonos pequeños (iPhone SE, 360–380 px).
-   Los botones conservan 44 px de área táctil; el espacio se gana en
-   márgenes, gaps y tipografía para que .now-playing tenga elipsis limpia. */
 @media (max-width: 380px) {
   .player-dock {
     --dock-radius: 18px;
@@ -1517,22 +1420,21 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .player-controls { gap: 0; }
 
   .full-player {
-    padding-top: calc(8px + var(--player-safe-top));
+    padding-top: calc(10px + var(--player-safe-top));
     padding-left: calc(16px + var(--player-safe-left));
     padding-right: calc(16px + var(--player-safe-right));
   }
 
-  .full-player-content { gap: 14px; }
-  .full-player-art { width: min(100%, calc(37 * var(--player-vh))); }
+  .full-player-content { gap: 12px; }
+  .full-player-art-frame { width: min(100%, calc(36 * var(--player-vh))); }
   .full-player-controls { gap: 18px; }
   .full-player-controls .control-button { width: 48px; height: 48px; }
   .full-player-controls .play-button { width: 64px; height: 64px; }
-  .full-player-info h2 { font-size: 20px; }
+  .full-player-info h2 { font-size: 19px; }
 
   .queue-panel { --queue-px: 14px; }
 }
 
-/* Teléfonos grandes */
 @media (min-width: 430px) {
   :root { --player-radius-art: 24px; }
 
@@ -1542,11 +1444,8 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   }
 }
 
-/* Tablets y escritorio */
 @media (min-width: 700px) {
   .player-dock {
-    /* Centrado con left/right:0 + margin auto: no usa transform, así
-       ningún :active ni transición puede desplazarlo. */
     left: 0;
     right: 0;
     margin-inline: auto;
@@ -1554,7 +1453,7 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   }
 
   .full-player-content { max-width: 450px; }
-  .full-player-art { width: min(100%, calc(48 * var(--player-vh)), 440px); }
+  .full-player-art-frame { width: min(100%, calc(46 * var(--player-vh)), 430px); }
 
   .queue-panel {
     left: auto;
@@ -1569,30 +1468,26 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .queue-header { padding-top: 22px; }
 }
 
-/* Teléfonos bajos en vertical */
 @media (max-height: 700px) and (orientation: portrait) {
   .full-player-header { margin-bottom: 8px; }
-  .full-player-content { gap: 12px; }
-  .full-player-art { width: min(100%, calc(36 * var(--player-vh))); }
-  .full-player #shunelVisualizer { height: 24px; }
+  .full-player-content { gap: 11px; }
+  .full-player-art-frame { width: min(100%, calc(35 * var(--player-vh))); }
+  .full-player #shunelVisualizer { height: 18px; }
 }
 
-/* Teléfonos altos en vertical */
 @media (min-height: 800px) and (orientation: portrait) {
-  .full-player-content { gap: clamp(18px, calc(3.2 * var(--player-vh)), 30px); }
-  .full-player-art { width: min(100%, calc(46 * var(--player-vh)), 430px); }
-  .full-player-controls .play-button { width: 80px; height: 80px; }
+  .full-player-content { gap: clamp(16px, calc(2.8 * var(--player-vh)), 26px); }
+  .full-player-art-frame { width: min(100%, calc(44 * var(--player-vh)), 420px); }
+  .full-player-controls .play-button { width: 76px; height: 76px; }
 }
 
-/* Horizontal: dos columnas sin tocar el HTML.
-   La portada abarca 8 filas con row-gap:0 (el espacio entre filas va en
-   el margin de cada hijo) para que filas vacías no la estiren. Las safe
-   areas laterales ya están en el padding de .full-player. */
 @media (orientation: landscape) and (max-height: 500px) {
   .full-player {
     padding-top: calc(8px + var(--player-safe-top));
     padding-bottom: calc(10px + var(--player-safe-bottom));
   }
+
+  .full-player-grabber { display: none; }
 
   .full-player-header {
     max-width: 820px;
@@ -1608,15 +1503,15 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
     max-width: 820px;
   }
 
-  .full-player-art {
+  .full-player-art-frame {
     grid-column: 1;
     grid-row: 1 / span 8;
     align-self: center;
     justify-self: center;
-    width: min(100%, calc(68 * var(--player-vh)), 280px);
+    width: min(100%, calc(66 * var(--player-vh)), 270px);
   }
 
-  .full-player-content > :not(.full-player-art) {
+  .full-player-content > :not(.full-player-art-frame) {
     grid-column: 2;
     margin-block: 5px;
   }
@@ -1625,14 +1520,12 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .full-player-controls { gap: 24px; }
   .full-player-controls .control-button { width: 48px; height: 48px; }
   .full-player-controls .play-button { width: 58px; height: 58px; }
-  .full-player-options { gap: 6px; }
+  .full-player-options { gap: 6px; padding-bottom: 0; }
   .full-player-options button { padding: 7px 12px; }
 }
 
 /* =========================================================
-   12. HOVER (solo con mouse)
-   Los :not() evitan que el hover borre el fondo de acento del botón
-   de play y de las opciones activas (en 3.0 quedaban ilegibles).
+   12. HOVER
 ========================================================= */
 
 @media (hover: hover) and (pointer: fine) {
@@ -1654,11 +1547,8 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
 
 /* =========================================================
    13. PREFERENCIAS DE ACCESIBILIDAD Y FALLBACKS
-   Un bloque por consulta (antes había dos o tres de cada una).
 ========================================================= */
 
-/* Menos movimiento: las duraciones pasan a 0 por token; las
-   animaciones ni se declaran (sección 10). */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 0s;
@@ -1672,18 +1562,15 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .full-player,
   .queue-panel { transform: none; }
 
-  .full-player-art,
-  body.is-playing .full-player-art { scale: 1; }
+  .full-player-art-frame,
+  body.is-playing .full-player-art-frame { scale: 1; }
 
-  /* Indicador de carga estático: se conserva (no se oculta) para que
-     el estado siga siendo visible. */
   .play-button.is-loading::after {
     animation: none;
     opacity: .75;
   }
 }
 
-/* Menos transparencia (ajuste de iOS): superficies opacas. */
 @media (prefers-reduced-transparency: reduce) {
   .player-dock,
   .queue-panel,
@@ -1702,7 +1589,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .sleep-timer { background: var(--pg-solid-button); }
 }
 
-/* Sin backdrop-filter: mismo respaldo sólido. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .player-dock,
   .queue-panel,
@@ -1717,7 +1603,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   .sleep-timer { background: var(--pg-solid-button); }
 }
 
-/* Alto contraste: se suben los tokens, no cada selector. */
 @media (prefers-contrast: more) {
   :root {
     --player-muted: #e2e2e2;
@@ -1729,8 +1614,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   }
 }
 
-/* Colores forzados (Windows alto contraste). Los botones de acento usan
-   Highlight/HighlightText; sin esto el play quedaría sin contraste. */
 @media (forced-colors: active) {
   .player-dock,
   .queue-panel,
@@ -1762,20 +1645,14 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   }
 
   .player-dock .progress-row,
-  .full-progress input {
-    forced-color-adjust: none;
-  }
-
+  .full-progress input { forced-color-adjust: none; }
   .player-dock .progress-row { background: GrayText; }
-
   .player-dock .progress-row input {
     background: linear-gradient(90deg, Highlight 0 var(--progress, 0%), transparent var(--progress, 0%) 100%);
   }
-
   .full-progress input::-webkit-slider-runnable-track {
     background: linear-gradient(90deg, Highlight 0 var(--progress, 0%), GrayText var(--progress, 0%) 100%);
   }
-
   .full-progress input::-moz-range-track { background: GrayText; }
   .full-progress input::-moz-range-progress { background: Highlight; }
   .full-progress input::-webkit-slider-thumb,
@@ -1788,29 +1665,26 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
 
 /* =========================================================
    14. SHUNEL — PLAYER INTERACTION FIX
-   Compatibilidad táctil iOS / Android
-   Conserva los selectores y funciones existentes.
 ========================================================= */
 
-/* El dock conserva su propia capa de interacción. */
 .player-dock {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   pointer-events: auto;
 }
 
-/* La zona de canción debe recibir los toques directamente. */
 .player-dock .now-playing {
   position: relative;
   z-index: 5;
+  align-self: stretch;
+  min-height: var(--player-tap);
+  padding-block: 2px;
   pointer-events: auto;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   cursor: pointer;
 }
 
-/* Portada y textos no deben crear superficies independientes
-   que compliquen la detección del toque en la zona de canción. */
 .player-dock .current-art,
 .player-dock .now-playing-text,
 .player-dock .current-title,
@@ -1818,7 +1692,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   pointer-events: none;
 }
 
-/* Los botones conservan su funcionamiento independiente. */
 .player-dock button {
   position: relative;
   z-index: 6;
@@ -1826,7 +1699,6 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   touch-action: manipulation;
 }
 
-/* El reproductor grande debe quedar por encima del dock. */
 .full-player {
   pointer-events: none;
   -webkit-tap-highlight-color: transparent;
@@ -1836,26 +1708,22 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .4; }
   pointer-events: auto;
   visibility: visible;
   opacity: 1;
+  transform: none;
 }
 
-/* Evita que el dock interfiera cuando el reproductor grande
-   ya está abierto. */
 body.full-player-open .player-dock {
   pointer-events: none;
 }
 
-/* Evita que una cola cerrada intercepte toques. */
 .queue-panel:not(.active) {
   pointer-events: none;
 }
 
-/* Evita que un menú cerrado intercepte toques. */
 .player-menu[hidden] {
   display: none !important;
   pointer-events: none;
 }
 
-/* Mantiene el comportamiento táctil en Safari. */
 @supports (-webkit-touch-callout: none) {
   .player-dock,
   .player-dock .now-playing {
@@ -1865,7 +1733,6 @@ body.full-player-open .player-dock {
   }
 }
 
-/* Respeta la interacción con teclado. */
 .player-dock .now-playing:focus-visible {
   outline: 2px solid var(--player-focus);
   outline-offset: 3px;
@@ -1876,25 +1743,6 @@ body.full-player-open .player-dock {
    15. MEJORAS DE INTERACCIÓN, KARAOKE Y CONEXIÓN CON APP.JS
 ========================================================= */
 
-/* 1) Dock: ampliar el área táctil de .now-playing a toda la altura del dock */
-.player-dock .now-playing {
-  align-self: stretch;
-  min-height: var(--player-tap);
-  padding-block: 2px;
-}
-
-/* Evitar que la barra de progreso de 3px toque las esquinas redondeadas */
-.player-dock .progress-row {
-  left: 16px;
-  right: 16px;
-}
-
-/* Asegurar transform: none en el bloque de fix de .full-player.active */
-.full-player.active {
-  transform: none;
-}
-
-/* 2) Cola: alinear los botones nuevos de app.js ("Limpiar Autoplay" / "Deshacer") */
 .queue-panel #shunelQueueTools {
   display: flex;
   flex-wrap: wrap;
@@ -1913,7 +1761,6 @@ body.full-player-open .player-dock {
   cursor: pointer;
 }
 
-/* 3) Indicador sutil en el dock cuando la radio está activa (html.is-radio) */
 html.is-radio .player-dock {
   box-shadow:
     var(--player-shadow),
@@ -1921,7 +1768,6 @@ html.is-radio .player-dock {
     var(--pg-ring);
 }
 
-/* 4) Letras: soporte para .is-near y karaoke por palabra (.lyric-word) de lyrics.js */
 #lyricsContainer .lyric-line.is-near {
   color: rgba(255, 255, 255, .68);
 }
@@ -1941,7 +1787,6 @@ html.is-radio .player-dock {
   text-shadow: 0 0 14px var(--player-accent-ring);
 }
 
-/* 5) Compartir y botones extra en .full-player-options */
 .full-player-options .text-button {
-  min-height: var(--player-tap);
+  min-height: 40px;
 }
