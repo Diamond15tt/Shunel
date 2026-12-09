@@ -326,6 +326,10 @@ function polishFullPlayerMetadata(track) {
   if (fullChannel) {
     fullChannel.textContent = track.album ? `${artistRaw} · ${track.album}` : artistRaw;
   }
+  const miniTitle = document.getElementById("currentTitle");
+  if (miniTitle) miniTitle.textContent = displayTitle;
+  const miniChannel = document.getElementById("currentChannel");
+  if (miniChannel) miniChannel.textContent = artistRaw;
 }
 
 function syncThumbnailCropFlag(url) {
@@ -679,14 +683,18 @@ function renderCollectionsNow() {
   tracks.forEach(track => {
     const row = makeElement("button", "track-row shunel-recent-track");
     row.type = "button";
-    const image = makeElement("img");
+    const image = makeElement("img", "track-art");
     image.src = getTrackArtwork(track);
     image.alt = "";
+    image.width = 48;
+    image.height = 48;
     image.loading = "lazy";
     image.decoding = "async";
-    const text = makeElement("span", "track-row-text");
-    text.append(makeElement("strong", "", track.title || "Sin título"));
-    text.append(makeElement("small", "", getArtist(track)));
+    const text = makeElement("span", "track-row-text track-main");
+    const cleanT = toReadableTitleCase(cleanTitle(track.title || "") || track.title || "Sin título");
+    const cleanA = cleanArtist(getArtist(track)) || getArtist(track);
+    text.append(makeElement("strong", "track-name", cleanT));
+    text.append(makeElement("small", "track-channel", cleanA));
     row.append(image, text);
     row.addEventListener("click", () => play(track));
     recent.append(row);
