@@ -461,7 +461,7 @@ async function setFullPlayerBackground(track) {
   }
 }
 
-document.addEventListener("shunel:artwork-updated", event => {
+window.addEventListener("shunel:artwork-updated", event => {
   const detail = event.detail || {};
   if (currentTrack && detail.track?.videoId === currentTrack.videoId) {
     setFullPlayerBackground({ ...currentTrack, artwork: detail.artwork });
@@ -880,6 +880,7 @@ function toggleFavorite(track) {
   refreshCollections();
   if (currentTrack?.videoId === track.videoId) {
     ui.setCurrentTrack(currentTrack, library.isFavorite(track.videoId));
+    void loadArtwork(currentTrack).catch(() => {});
   }
 }
 
@@ -994,7 +995,6 @@ function selectAndPlayTrack(inputTrack, options = {}) {
   ui.setCurrentTrack(track, library.isFavorite(track.videoId));
   polishFullPlayerMetadata(track);
   setFullPlayerBackground(track);
-  applyArtwork(track, getTrackArtwork(track));
 
   if (lastLoadedArtworkId !== track.videoId) {
     lastLoadedArtworkId = track.videoId;
@@ -1440,10 +1440,10 @@ function restoreSession() {
     polishFullPlayerMetadata(track);
     ui.setProgress(playback.resumeAt, 0);
     setFullPlayerBackground(track);
-    applyArtwork(track, getTrackArtwork(track));
     updateMediaMetadata(track);
     lastLoadedLyricsId = track.videoId;
     lastLoadedArtworkId = track.videoId;
+    void loadArtwork(track).catch(error => console.warn("[Shunel] Artwork:", error));
     loadLyricsForTrack(track);
     if (playback.resumeAt > 10) {
       ui.toastMessage(`Listo para continuar "${cleanTitle(track.title)}" desde ${formatTime(playback.resumeAt)}.`);

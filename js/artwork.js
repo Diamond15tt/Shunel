@@ -762,7 +762,9 @@ function getTrackMod(track) {
   try {
     const result = applyModToTrack(track);
 
-    if (!isObject(result)) {
+    // applyModToTrack devuelve la misma pista cuando no hay mod:
+    // en ese caso su thumbnail de YouTube no es un mod.
+    if (!isObject(result) || result === track) {
       return null;
     }
 
@@ -2006,6 +2008,8 @@ export async function loadArtwork(track, options = {}) {
     }
 
     if (activeArtwork && activeArtworkSource !== 'fallback') {
+      // La interfaz pudo volver a poner la miniatura: reponer la portada.
+      applyArtworkToElements(activeArtwork, activeArtworkSource);
       return {
         artwork: activeArtwork,
         source: activeArtworkSource,
