@@ -24,7 +24,7 @@
 const VERSION = "2.1";
 const ENDPOINT = "/api/ai";
 const FEEDBACK_ENDPOINT = "/api/ai/feedback";
-const TIMEOUT_MS = 30000;
+const TIMEOUT_MS = 45000;
 const STREAM_TIMEOUT_MS = 45000;
 
 const MAX_MESSAGES = 30;
@@ -67,7 +67,11 @@ const ALLOWED_ACTIONS = new Set([
   "set_loop",
   "queue_add",
   "queue_replace",
-  "recommend"
+  "recommend",
+  "queue",
+  "radio",
+  "search",
+  "mood"
 ]);
 
 /* =========================================================
@@ -248,6 +252,21 @@ export function sanitizeContext(context) {
   if (!isObject(context)) return undefined;
 
   const safe = {};
+
+  // Contexto de escucha y memoria que envía app.js
+  if (isObject(context.currentTrack)) {
+    safe.currentTrack = {
+      title: cleanText(context.currentTrack.title, 200),
+      artist: cleanText(context.currentTrack.artist, 150)
+    };
+  }
+  for (const key of ["upNext", "recentlyPlayed", "topArtists", "favorites", "disliked", "memory"]) {
+    if (!Array.isArray(context[key])) continue;
+    safe[key] = context[key].slice(-30).map(item => cleanText(item, 160)).filter(Boolean);
+  }
+  if (typeof context.timeOfDay === "string") {
+    safe.timeOfDay = cleanText(context.timeOfDay, 12);
+  }
 
   if (isObject(context.track)) {
     safe.track = {
@@ -544,6 +563,9 @@ export function sanitizeActions(actions) {
     .filter(action => isObject(action) && ALLOWED_ACTIONS.has(action.type))
     .map(action => ({
       type: action.type,
+      artist: cleanText(action.artist, 100),
+      title: cleanText(action.title, 140),
+      query: cleanText(action.query, 140),
       payload: isObject(action.payload) ? action.payload : {}
     }));
 }
@@ -798,6 +820,8 @@ export async function askShunelAIFull(
         reply,
         actions,
         suggestions,
+        memory: Array.isArray(finalData?.memory) ? finalData.memory.filter(s => typeof s === "string") : [],
+        forget: Array.isArray(finalData?.forget) ? finalData.forget.filter(s => typeof s === "string") : [],
         entities: extractMusicEntities(reply),
         cached: false
       };

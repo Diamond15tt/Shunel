@@ -115,6 +115,7 @@ const HOME_TABS_KEY = "shunel_home_active_tab_v1";
 const VOLUME_KEY = "shunel_volume_v1";
 const SEARCH_HISTORY_KEY = "shunel_search_history_v1";
 const AI_HISTORY_KEY = "shunel_ai_history_v1";
+const AI_MEMORY_KEY = "shunel_ai_memory_v1";
 const CHART_CACHE_KEY = "shunel_chart_cache_v1";
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const YT_STATE = { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 };
@@ -2188,6 +2189,20 @@ function renderAIMessage(role, content) {
   return message;
 }
 
+// Memoria a largo plazo de la IA: gustos que el usuario le ha contado.
+function readAIMemory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(AI_MEMORY_KEY) || "[]");
+    return Array.isArray(saved) ? saved.filter(item => typeof item === "string") : [];
+  } catch { return []; }
+}
+
+function updateAIMemory(add = [], forget = []) {
+  if (!add.length && !forget.length) return;
+  const kept = readAIMemory().filter(item => !forget.includes(item) && !add.includes(item));
+  try { localStorage.setItem(AI_MEMORY_KEY, JSON.stringify([...kept, ...add].slice(-30))); } catch {}
+}
+
 function buildAIContext() {
   const hour = new Date().getHours();
   return {
@@ -2198,6 +2213,9 @@ function buildAIContext() {
     upNext: queue.getNextItems?.(3)?.map(track => `${cleanTitle(track.title)} — ${cleanArtist(getArtist(track))}`) || [],
     recentlyPlayed: queue.getHistory().slice(-5).map(track => `${cleanTitle(track.title)} — ${cleanArtist(getArtist(track))}`),
     topArtists: brain.topArtists(5),
+    favorites: library.getFavorites().slice(0, 12).map(track => `${cleanTitle(track.title)} — ${cleanArtist(getArtist(track))}`),
+    disliked: Object.values(brain.artists).filter(a => a.score < 0 && a.name).map(a => a.name).slice(0, 8),
+    memory: readAIMemory(),
     timeOfDay: hour < 12 ? "mañana" : hour < 19 ? "tarde" : "noche"
   };
 }
@@ -2279,11 +2297,12 @@ async function handleAIMessage(event) {
   }
   const thinkingBubble = renderAIMessage("assistant", "Pensando...");
   try {
-    const { reply, actions, suggestions } = await askShunelAIFull(aiMessages, {
+    const { reply, actions, suggestions, memory, forget } = await askShunelAIFull(aiMessages, {
       context: buildAIContext(),
       signal: aiController.signal
     });
     thinkingBubble?.remove();
+    updateAIMemory(memory, forget);
     aiMessages.push({ role: "assistant", content: reply });
     saveAIHistory();
     renderAIMessage("assistant", reply);
