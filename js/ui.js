@@ -1,24 +1,42 @@
 
 /* ==========================================================================
-   SHUNEL — UI CONTROLLER 3.1
-   DOM rendering, player presentation, collections, queue, lyrics and navigation.
+   SHUNEL — UI CONTROLLER 4.0
+   Premium Music UI · Mobile First · iOS Safari
 
-   Responsibilities:
-   - Controls visual presentation and DOM updates.
-   - Does not control audio playback or persistent storage.
+   RESPONSABILITIES
+   - DOM rendering and visual presentation.
+   - Search, collections, favorites and history.
+   - Mini player and full player presentation.
+   - Queue rendering and interaction.
+   - Lyrics presentation and synchronization.
+   - Navigation and accessibility.
+   - Event ownership and cleanup.
+
+   ARCHITECTURE
+   - Does not control audio playback.
+   - Does not access persistent storage.
    - Receives callbacks from app.js.
-   - Preserves the existing public API.
-   - Supports optional HTML elements without throwing errors.
-   - Uses safe DOM methods instead of injecting untrusted HTML.
-   - Owns and cleans up its event listeners and timers.
+   - Preserves the ShunelUI public API.
+   - Supports optional DOM elements.
+   - Uses safe DOM methods.
+   - Handles synchronous and asynchronous callback errors.
+   - Cleans up listeners and timers.
+
+   COMPATIBILITY
+   Frontend ES Module.
+   No external dependencies.
 ========================================================================== */
 
 const PLACEHOLDER = "/assets/placeholder.svg";
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const VIDEO_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
+
 const MAX_TEXT_LENGTH = 2000;
 const MAX_RENDER_ITEMS = 2000;
+const MAX_LYRICS_LINES = 5000;
+const MAX_TOAST_QUEUE = 50;
+
 const TOAST_DURATION = 2200;
 
 const ICONS = Object.freeze({
@@ -109,23 +127,32 @@ function isValidVideoId(value) {
 }
 
 function normalizeTrack(track) {
-  if (!isObject(track) || !isValidVideoId(track.videoId)) {
+  if (
+    !isObject(track) ||
+    !isValidVideoId(track.videoId)
+  ) {
     return null;
   }
 
-  const normalized = {
+  return {
     ...track,
+
     videoId: track.videoId,
+
     title: cleanText(
       track.title || track.name,
       DEFAULT_LABELS.title,
       300
     ),
+
     channelTitle: cleanText(
-      track.channelTitle || track.channel || track.artist,
+      track.channelTitle ||
+      track.channel ||
+      track.artist,
       DEFAULT_LABELS.channel,
       200
     ),
+
     thumbnail: cleanText(
       track.thumbnail ||
       track.thumbnailUrl ||
@@ -134,19 +161,19 @@ function normalizeTrack(track) {
       2048
     )
   };
-
-  return normalized;
 }
 
 function normalizeTrackList(
   tracks,
-  limit = MAX_RENDER_ITEMS
+  limit = MAX_RENDER_ITEMS,
+  options = {}
 ) {
   if (!Array.isArray(tracks)) {
     return [];
   }
 
   const output = [];
+
   const max = clampNumber(
     limit,
     0,
@@ -154,17 +181,22 @@ function normalizeTrackList(
     MAX_RENDER_ITEMS
   );
 
-  if (max === 0) {
-    return output;
-  }
+  if (max === 0) return output;
 
+  const deduplicate = options.deduplicate !== false;
   const seen = new Set();
 
   for (const track of tracks) {
     const normalized = normalizeTrack(track);
 
     if (!normalized) continue;
-    if (seen.has(normalized.videoId)) continue;
+
+    if (
+      deduplicate &&
+      seen.has(normalized.videoId)
+    ) {
+      continue;
+    }
 
     seen.add(normalized.videoId);
     output.push(normalized);
@@ -187,12 +219,16 @@ function isSafeImageSource(source) {
 
   const value = source.trim();
 
+  if (value.startsWith("//")) {
+    return false;
+  }
+
   if (
     value.startsWith("/") ||
     value.startsWith("./") ||
     value.startsWith("../")
   ) {
-    return !value.startsWith("//");
+    return true;
   }
 
   try {
@@ -235,11 +271,11 @@ function formatCount(value, singular, plural) {
 }
 
 function sameTrackId(first, second) {
-  if (!first || !second) {
-    return false;
-  }
-
-  return first.videoId === second.videoId;
+  return Boolean(
+    first &&
+    second &&
+    first.videoId === second.videoId
+  );
 }
 
 function safeCallback(
@@ -251,24 +287,49 @@ function safeCallback(
     return undefined;
   }
 
-  try {
-    return callback(...args);
-  } catch (error) {
+  const handleError = error => {
     if (typeof onError === "function") {
-      onError(error);
+      try {
+        onError(error);
+      } catch (callbackError) {
+        console.error(
+          "[Shunel UI] Error gestionando callback:",
+          callbackError
+        );
+      }
     } else {
       console.error(
         "[Shunel UI] Error en callback:",
         error
       );
     }
+  };
 
+  try {
+    const result = callback(...args);
+
+    if (
+      result &&
+      typeof result.then === "function"
+    ) {
+      return result.catch(error => {
+        handleError(error);
+        return undefined;
+      });
+    }
+
+    return result;
+  } catch (error) {
+    handleError(error);
     return undefined;
   }
 }
 
 function isElement(value) {
-  return value instanceof Element;
+  return (
+    typeof Element !== "undefined" &&
+    value instanceof Element
+  );
 }
 
 /* ==========================================================================
@@ -281,6 +342,20 @@ export class ShunelUI {
       ...DEFAULT_OPTIONS,
       ...(isObject(options) ? options : {})
     };
+
+    this.options.maxRenderItems = clampNumber(
+      this.options.maxRenderItems,
+      1,
+      MAX_RENDER_ITEMS,
+      MAX_RENDER_ITEMS
+    );
+
+    this.options.toastDuration = clampNumber(
+      this.options.toastDuration,
+      500,
+      10000,
+      TOAST_DURATION
+    );
 
     this.toastTimer = null;
     this.toastQueue = [];
@@ -317,7 +392,7 @@ export class ShunelUI {
       playbackLoading: false
     };
 
-    this.log("UI controller creado.");
+    this.log("UI controller 4.0 creado.");
   }
 
   /* =========================================================================
@@ -494,6 +569,42 @@ export class ShunelUI {
     this.listeners.length = 0;
   }
 
+  // Removes listeners belonging to descendants of a container.
+  // Permanent application listeners are not affected.
+  removeListenersWithin(root) {
+    if (!root || !this.listeners.length) {
+      return 0;
+    }
+
+    let removed = 0;
+
+    for (
+      let i = this.listeners.length - 1;
+      i >= 0;
+      i--
+    ) {
+      const listener = this.listeners[i];
+
+      if (
+        listener.element === root ||
+        !root.contains(listener.element)
+      ) {
+        continue;
+      }
+
+      listener.element.removeEventListener(
+        listener.event,
+        listener.callback,
+        listener.options
+      );
+
+      this.listeners.splice(i, 1);
+      removed++;
+    }
+
+    return removed;
+  }
+
   init() {
     if (this.destroyed || this.initialized) {
       return false;
@@ -555,9 +666,7 @@ export class ShunelUI {
   }
 
   destroy() {
-    if (this.destroyed) {
-      return;
-    }
+    if (this.destroyed) return;
 
     this.removeOwnedListeners();
     this.clearToasts();
@@ -621,6 +730,10 @@ export class ShunelUI {
         "aria-hidden",
         String(!this.state.fullPlayerOpen)
       );
+
+      if ("inert" in this.elements.fullPlayer) {
+        this.elements.fullPlayer.inert = true;
+      }
     }
 
     if (this.elements.queuePanel) {
@@ -628,22 +741,28 @@ export class ShunelUI {
         "aria-hidden",
         String(!this.state.queueOpen)
       );
+
+      if ("inert" in this.elements.queuePanel) {
+        this.elements.queuePanel.inert = true;
+      }
     }
   }
 
   setInert(element, inert) {
     if (!element) return;
 
+    const value = Boolean(inert);
+
     if (
       this.options.useInert &&
       "inert" in element
     ) {
-      element.inert = Boolean(inert);
+      element.inert = value;
     }
 
     element.setAttribute(
       "aria-hidden",
-      String(Boolean(inert))
+      String(value)
     );
   }
 
@@ -652,9 +771,7 @@ export class ShunelUI {
   ========================================================================= */
 
   setIcon(button, iconName) {
-    if (!button) {
-      return false;
-    }
+    if (!button) return false;
 
     const safeName = cleanText(
       iconName,
@@ -663,11 +780,7 @@ export class ShunelUI {
     );
 
     if (!Object.values(ICONS).includes(safeName)) {
-      this.log(
-        "Icono no reconocido:",
-        safeName
-      );
-
+      this.log("Icono no reconocido:", safeName);
       return false;
     }
 
@@ -681,20 +794,9 @@ export class ShunelUI {
       "use"
     );
 
-    svg.setAttribute(
-      "viewBox",
-      "0 0 24 24"
-    );
-
-    svg.setAttribute(
-      "aria-hidden",
-      "true"
-    );
-
-    svg.setAttribute(
-      "focusable",
-      "false"
-    );
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
 
     use.setAttribute(
       "href",
@@ -707,10 +809,7 @@ export class ShunelUI {
     return true;
   }
 
-  createIcon(
-    iconName,
-    className = ""
-  ) {
+  createIcon(iconName, className = "") {
     const safeName = cleanText(
       iconName,
       "",
@@ -731,26 +830,12 @@ export class ShunelUI {
       "use"
     );
 
-    svg.setAttribute(
-      "viewBox",
-      "0 0 24 24"
-    );
-
-    svg.setAttribute(
-      "aria-hidden",
-      "true"
-    );
-
-    svg.setAttribute(
-      "focusable",
-      "false"
-    );
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
 
     if (className) {
-      svg.setAttribute(
-        "class",
-        className
-      );
+      svg.setAttribute("class", className);
     }
 
     use.setAttribute(
@@ -772,24 +857,24 @@ export class ShunelUI {
     source,
     options = {}
   ) {
-    if (!image) {
+    if (!image || this.destroyed) {
       return false;
     }
 
-    const fallback = this.options.imageFallback || PLACEHOLDER;
+    const fallback = isSafeImageSource(
+      this.options.imageFallback
+    )
+      ? this.options.imageFallback
+      : PLACEHOLDER;
 
     const safeSource = isSafeImageSource(source)
       ? source.trim()
       : fallback;
 
-    const version = (
-      this.imageVersions.get(image) || 0
-    ) + 1;
+    const version =
+      (this.imageVersions.get(image) || 0) + 1;
 
-    this.imageVersions.set(
-      image,
-      version
-    );
+    this.imageVersions.set(image, version);
 
     image.onerror = () => {
       if (
@@ -799,6 +884,7 @@ export class ShunelUI {
       }
 
       image.onerror = null;
+
       image.classList.remove("is-loading");
       image.classList.remove("is-loaded");
 
@@ -840,12 +926,12 @@ export class ShunelUI {
 
     image.decoding = "async";
 
-    if (
-      image.src !== new URL(
-        safeSource,
-        document.baseURI
-      ).href
-    ) {
+    const absoluteSource = new URL(
+      safeSource,
+      document.baseURI
+    ).href;
+
+    if (image.src !== absoluteSource) {
       image.src = safeSource;
     }
 
@@ -926,9 +1012,7 @@ export class ShunelUI {
           this.originalButtonContents.get(button) || [];
 
         button.replaceChildren(
-          ...original.map(
-            node => node.cloneNode(true)
-          )
+          ...original.map(node => node.cloneNode(true))
         );
       }
     }
@@ -1020,10 +1104,7 @@ export class ShunelUI {
      09. EMPTY STATES
   ========================================================================= */
 
-  showEmpty(
-    container,
-    message
-  ) {
+  showEmpty(container, message) {
     if (!container) return;
 
     const safeMessage = cleanText(
@@ -1038,10 +1119,7 @@ export class ShunelUI {
       safeMessage
     );
 
-    empty.setAttribute(
-      "role",
-      "status"
-    );
+    empty.setAttribute("role", "status");
 
     container.replaceChildren(empty);
   }
@@ -1055,10 +1133,7 @@ export class ShunelUI {
       "empty-state"
     );
 
-    empty.setAttribute(
-      "role",
-      "status"
-    );
+    empty.setAttribute("role", "status");
 
     if (iconName) {
       empty.appendChild(
@@ -1179,10 +1254,7 @@ export class ShunelUI {
      11. TRACK ROW FACTORY
   ========================================================================= */
 
-  makeTrackRow(
-    trackInput,
-    actions = {}
-  ) {
+  makeTrackRow(trackInput, actions = {}) {
     const track = normalizeTrack(trackInput);
 
     if (!track) {
@@ -1339,16 +1411,14 @@ export class ShunelUI {
     actionsFactory = () => ({}),
     emptyMessage = ""
   ) {
-    if (!container) return false;
+    if (!container || this.destroyed) {
+      return false;
+    }
 
-    const version = (
-      this.renderVersions.get(container) || 0
-    ) + 1;
+    const version =
+      (this.renderVersions.get(container) || 0) + 1;
 
-    this.renderVersions.set(
-      container,
-      version
-    );
+    this.renderVersions.set(container, version);
 
     const tracks = normalizeTrackList(
       tracksInput,
@@ -1356,6 +1426,8 @@ export class ShunelUI {
     );
 
     if (!tracks.length) {
+      this.removeListenersWithin(container);
+
       this.showEmpty(
         container,
         emptyMessage || "Todavía no hay canciones aquí."
@@ -1370,6 +1442,7 @@ export class ShunelUI {
 
     for (const track of tracks) {
       if (
+        this.destroyed ||
         this.renderVersions.get(container) !== version
       ) {
         return false;
@@ -1392,10 +1465,15 @@ export class ShunelUI {
     }
 
     if (
+      this.destroyed ||
       this.renderVersions.get(container) !== version
     ) {
       return false;
     }
+
+    // The new rows are still inside a detached fragment.
+    // Only listeners belonging to the previous rows are removed.
+    this.removeListenersWithin(container);
 
     container.replaceChildren(fragment);
 
@@ -1406,10 +1484,7 @@ export class ShunelUI {
     return true;
   }
 
-  renderSearchResults(
-    tracks,
-    actions
-  ) {
+  renderSearchResults(tracks, actions) {
     const list = normalizeTrackList(
       tracks,
       this.options.maxRenderItems
@@ -1427,11 +1502,7 @@ export class ShunelUI {
     return list.length;
   }
 
-  renderCollection(
-    type,
-    tracks,
-    actions
-  ) {
+  renderCollection(type, tracks, actions) {
     const targets = {
       library: this.elements.library,
       favorites: this.elements.favorites,
@@ -1470,10 +1541,7 @@ export class ShunelUI {
     return true;
   }
 
-  renderRecent(
-    tracks,
-    actions
-  ) {
+  renderRecent(tracks, actions) {
     return this.renderTracks(
       this.elements.homeRecent,
       tracks,
@@ -1486,10 +1554,7 @@ export class ShunelUI {
      13. TRACK ROW UPDATES
   ========================================================================= */
 
-  updateTrackFavorite(
-    videoId,
-    favorite
-  ) {
+  updateTrackFavorite(videoId, favorite) {
     if (!isValidVideoId(videoId)) {
       return 0;
     }
@@ -1588,10 +1653,7 @@ export class ShunelUI {
      14. CURRENT TRACK
   ========================================================================= */
 
-  setCurrentTrack(
-    trackInput,
-    favorite = false
-  ) {
+  setCurrentTrack(trackInput, favorite = false) {
     const track = normalizeTrack(trackInput);
 
     this.state.currentTrack = track;
@@ -1666,10 +1728,7 @@ export class ShunelUI {
     );
   }
 
-  updateFavoriteButtons(
-    hasTrack,
-    favorite
-  ) {
+  updateFavoriteButtons(hasTrack, favorite) {
     const buttons = [
       this.elements.favoriteCurrent,
       this.elements.fullFavorite
@@ -1794,10 +1853,7 @@ export class ShunelUI {
      16. PROGRESS AND TIME
   ========================================================================= */
 
-  setProgress(
-    current,
-    duration
-  ) {
+  setProgress(current, duration) {
     const safeDuration =
       Number.isFinite(Number(duration)) &&
       Number(duration) > 0
@@ -1827,22 +1883,10 @@ export class ShunelUI {
     );
 
     const timeTargets = [
-      [
-        this.elements.currentTime,
-        formattedCurrent
-      ],
-      [
-        this.elements.duration,
-        formattedDuration
-      ],
-      [
-        this.elements.fullCurrentTime,
-        formattedCurrent
-      ],
-      [
-        this.elements.fullDuration,
-        formattedDuration
-      ]
+      [this.elements.currentTime, formattedCurrent],
+      [this.elements.duration, formattedDuration],
+      [this.elements.fullCurrentTime, formattedCurrent],
+      [this.elements.fullDuration, formattedDuration]
     ];
 
     for (const [element, value] of timeTargets) {
@@ -1864,11 +1908,7 @@ export class ShunelUI {
     );
   }
 
-  updateProgressInput(
-    input,
-    current,
-    duration
-  ) {
+  updateProgressInput(input, current, duration) {
     if (!input) return;
 
     input.min = "0";
@@ -1946,7 +1986,9 @@ export class ShunelUI {
   toggleFullPlayer(open) {
     const player = this.elements.fullPlayer;
 
-    if (!player) return false;
+    if (!player || this.destroyed) {
+      return false;
+    }
 
     const shouldOpen = Boolean(open);
 
@@ -1957,7 +1999,8 @@ export class ShunelUI {
     }
 
     if (shouldOpen) {
-      this.lastFocusedElement = document.activeElement;
+      this.lastFocusedElement =
+        document.activeElement;
 
       this.state.fullPlayerOpen = true;
 
@@ -1965,6 +2008,8 @@ export class ShunelUI {
         this.elements.mainContent,
         true
       );
+
+      player.inert = false;
     } else {
       this.state.fullPlayerOpen = false;
 
@@ -1972,6 +2017,8 @@ export class ShunelUI {
         this.elements.mainContent,
         false
       );
+
+      player.inert = true;
     }
 
     player.classList.toggle(
@@ -1984,10 +2031,6 @@ export class ShunelUI {
       String(!shouldOpen)
     );
 
-    if ("inert" in player) {
-      player.inert = !shouldOpen;
-    }
-
     document.body.classList.toggle(
       "full-player-open",
       shouldOpen
@@ -1995,16 +2038,23 @@ export class ShunelUI {
 
     if (shouldOpen) {
       requestAnimationFrame(() => {
-        if (!this.destroyed) {
+        if (
+          !this.destroyed &&
+          this.state.fullPlayerOpen
+        ) {
           this.elements.closeFullPlayer?.focus();
         }
       });
     } else if (
       this.options.restoreFocus &&
-      this.lastFocusedElement?.isConnected
+      this.lastFocusedElement?.isConnected &&
+      !this.lastFocusedElement.closest('[inert]')
     ) {
       requestAnimationFrame(() => {
-        if (!this.destroyed) {
+        if (
+          !this.destroyed &&
+          !this.state.fullPlayerOpen
+        ) {
           this.lastFocusedElement.focus();
         }
       });
@@ -2033,17 +2083,26 @@ export class ShunelUI {
   ) {
     const container = this.elements.queueList;
 
-    if (!container) return false;
+    if (!container || this.destroyed) {
+      return false;
+    }
 
+    // Queue entries can intentionally contain the same song.
     const tracks = normalizeTrackList(
       tracksInput,
-      this.options.maxRenderItems
+      this.options.maxRenderItems,
+      {
+        deduplicate: false
+      }
     );
 
     if (this.elements.queueCount) {
       this.elements.queueCount.textContent =
         String(tracks.length);
     }
+
+    // Remove old row listeners before replacing the rows.
+    this.removeListenersWithin(container);
 
     container.replaceChildren();
 
@@ -2219,7 +2278,9 @@ export class ShunelUI {
   toggleQueue(open) {
     const panel = this.elements.queuePanel;
 
-    if (!panel) return false;
+    if (!panel || this.destroyed) {
+      return false;
+    }
 
     const shouldOpen = Boolean(open);
 
@@ -2258,10 +2319,7 @@ export class ShunelUI {
      19. TOAST NOTIFICATIONS
   ========================================================================= */
 
-  toastMessage(
-    message,
-    options = {}
-  ) {
+  toastMessage(message, options = {}) {
     const toast = this.elements.toast;
 
     if (!toast || this.destroyed) {
@@ -2282,6 +2340,11 @@ export class ShunelUI {
       10000,
       this.options.toastDuration
     );
+
+    // Prevent an unlimited notification backlog.
+    if (this.toastQueue.length >= MAX_TOAST_QUEUE) {
+      this.toastQueue.shift();
+    }
 
     this.toastQueue.push({
       text,
@@ -2366,69 +2429,65 @@ export class ShunelUI {
      20. NAVIGATION
   ========================================================================= */
 
-  
-showView(name) {
-  const safeName = cleanText(name, "", 80);
+  showView(name) {
+    if (this.destroyed) return false;
 
-  if (!safeName) return false;
+    const safeName = cleanText(name, "", 80);
 
-  const views = [
-    ...document.querySelectorAll(".view")
-  ];
+    if (!safeName) return false;
 
-  const target = document.getElementById(
-    `view-${safeName}`
-  );
-
-  if (!target || !views.includes(target)) {
-    this.log("No se encontró la vista:", safeName);
-    return false;
-  }
-
-  // Solo una pantalla puede estar activa.
-  for (const view of views) {
-    const active = view === target;
-
-    view.classList.toggle("active", active);
-
-    view.setAttribute(
-      "aria-hidden",
-      String(!active)
+    const target = document.getElementById(
+      `view-${safeName}`
     );
 
-    this.setInert(view, !active);
-  }
-
-  // Solo se actualiza la navegación inferior.
-  // Los accesos rápidos conservan su apariencia.
-  const navItems = document.querySelectorAll(
-    ".bottom-nav-item"
-  );
-
-  for (const button of navItems) {
-    const active =
-      button.dataset.view === safeName;
-
-    button.classList.toggle("active", active);
-
-    if (active) {
-      button.setAttribute("aria-current", "page");
-    } else {
-      button.removeAttribute("aria-current");
+    if (
+      !target ||
+      !target.classList.contains("view")
+    ) {
+      this.log("No se encontró la vista:", safeName);
+      return false;
     }
+
+    const views = document.querySelectorAll(".view");
+
+    for (const view of views) {
+      const active = view === target;
+
+      view.classList.toggle("active", active);
+
+      this.setInert(view, !active);
+    }
+
+    const navItems = document.querySelectorAll(
+      ".bottom-nav-item"
+    );
+
+    for (const button of navItems) {
+      const active =
+        button.dataset.view === safeName;
+
+      button.classList.toggle("active", active);
+
+      if (active) {
+        button.setAttribute("aria-current", "page");
+      } else {
+        button.removeAttribute("aria-current");
+      }
+    }
+
+    this.activeView = safeName;
+
+    // Avoid unnecessary scroll operations.
+    if (window.scrollY !== 0) {
+      window.scrollTo({
+        top: 0,
+        left: 0,
+        behavior: "auto"
+      });
+    }
+
+    return true;
   }
-
-  this.activeView = safeName;
-
-  // Cada cambio de pantalla comienza desde arriba.
-  window.scrollTo({
-    top: 0,
-    left: 0,
-    behavior: "instant"
-  });
-
-  return true;
-}
 
   /* =========================================================================
      21. LIBRARY FILTERS
@@ -2478,10 +2537,7 @@ showView(name) {
      22. COLLECTION COUNTERS
   ========================================================================= */
 
-  setCollectionCount(
-    type,
-    count
-  ) {
+  setCollectionCount(type, count) {
     const map = {
       library: this.elements.libraryCount,
       favorites: this.elements.favoritesCount,
@@ -2557,9 +2613,11 @@ showView(name) {
       this.elements.lyricsContainer
     ];
 
-    for (const target of targets) {
-      if (!target) continue;
+    const uniqueTargets = new Set(
+      targets.filter(Boolean)
+    );
 
+    for (const target of uniqueTargets) {
       target.replaceChildren();
     }
 
@@ -2575,9 +2633,13 @@ showView(name) {
       this.elements.lyricsContent ||
       this.elements.lyricsContainer;
 
-    if (!container) return false;
+    if (!container || this.destroyed) {
+      return false;
+    }
 
     if (!Array.isArray(lines) || !lines.length) {
+      this.setLyricsLoading(false);
+
       this.showEmpty(
         container,
         "No encontramos letras para esta canción."
@@ -2588,39 +2650,52 @@ showView(name) {
 
     const fragment = document.createDocumentFragment();
 
-    lines.slice(0, 5000).forEach((line, index) => {
-      const text = typeof line === "string"
-        ? line
-        : line?.text;
+    lines
+      .slice(0, MAX_LYRICS_LINES)
+      .forEach((line, index) => {
+        const text = typeof line === "string"
+          ? line
+          : line?.text;
 
-      const cleanLine = cleanText(
-        text,
-        "",
-        1000
-      );
-
-      if (!cleanLine) return;
-
-      const element = createElement(
-        "p",
-        "lyrics-line",
-        cleanLine
-      );
-
-      element.dataset.lyricsIndex = String(index);
-
-      if (
-        line &&
-        typeof line === "object" &&
-        Number.isFinite(Number(line.time))
-      ) {
-        element.dataset.time = String(
-          Math.max(0, Number(line.time))
+        const cleanLine = cleanText(
+          text,
+          "",
+          1000
         );
-      }
 
-      fragment.appendChild(element);
-    });
+        if (!cleanLine) return;
+
+        const element = createElement(
+          "p",
+          "lyrics-line",
+          cleanLine
+        );
+
+        element.dataset.lyricsIndex = String(index);
+
+        if (
+          line &&
+          typeof line === "object" &&
+          Number.isFinite(Number(line.time))
+        ) {
+          element.dataset.time = String(
+            Math.max(0, Number(line.time))
+          );
+        }
+
+        fragment.appendChild(element);
+      });
+
+    if (!fragment.childNodes.length) {
+      this.setLyricsLoading(false);
+
+      this.showEmpty(
+        container,
+        "No encontramos letras para esta canción."
+      );
+
+      return false;
+    }
 
     container.replaceChildren(fragment);
 
@@ -2646,51 +2721,60 @@ showView(name) {
 
     let activeLine = null;
 
-    lines.forEach(line => {
+    for (const line of lines) {
       const active =
         Number(line.dataset.lyricsIndex) === safeIndex;
 
-      line.classList.toggle(
-        "active",
-        active
-      );
-
-      line.classList.toggle(
-        "is-active",
-        active
-      );
+      line.classList.toggle("active", active);
+      line.classList.toggle("is-active", active);
 
       if (active) {
         activeLine = line;
       }
-    });
-
-    // SCROLL FIX: scrollIntoView() también movía TODA la página en cada
-    // línea de la letra (por eso el scroll "saltaba" solo). Ahora se
-    // desplaza únicamente el cuadro de la letra.
-    if (activeLine) {
-      const scroller =
-        this.elements.lyricsContainer || container;
-
-      const lineBox = activeLine.getBoundingClientRect();
-      const boxRect = scroller.getBoundingClientRect();
-
-      const target =
-        scroller.scrollTop +
-        (lineBox.top - boxRect.top) -
-        (scroller.clientHeight - lineBox.height) / 2;
-
-      const reduceMotion = window.matchMedia?.(
-        "(prefers-reduced-motion: reduce)"
-      ).matches;
-
-      scroller.scrollTo({
-        top: Math.max(0, target),
-        behavior: reduceMotion ? "auto" : "smooth"
-      });
     }
 
-    return Boolean(activeLine);
+    if (!activeLine) return false;
+
+    const scroller =
+      this.elements.lyricsContainer || container;
+
+    const containerRect = scroller.getBoundingClientRect();
+    const lineRect = activeLine.getBoundingClientRect();
+
+    const margin = Math.min(
+      48,
+      containerRect.height * 0.15
+    );
+
+    const above =
+      lineRect.top < containerRect.top + margin;
+
+    const below =
+      lineRect.bottom > containerRect.bottom - margin;
+
+    // Do not scroll when the active line is already visible.
+    if (!above && !below) {
+      return true;
+    }
+
+    const target =
+      scroller.scrollTop +
+      lineRect.top -
+      containerRect.top -
+      (scroller.clientHeight - lineRect.height) / 2;
+
+    const reduceMotion = Boolean(
+      window.matchMedia?.(
+        "(prefers-reduced-motion: reduce)"
+      ).matches
+    );
+
+    scroller.scrollTo({
+      top: Math.max(0, target),
+      behavior: reduceMotion ? "auto" : "smooth"
+    });
+
+    return true;
   }
 
   /* =========================================================================
@@ -2727,7 +2811,11 @@ showView(name) {
   ========================================================================= */
 
   focusElement(element) {
-    if (!element || typeof element.focus !== "function") {
+    if (
+      !element ||
+      typeof element.focus !== "function" ||
+      !element.isConnected
+    ) {
       return false;
     }
 
@@ -2741,7 +2829,8 @@ showView(name) {
       if (
         element &&
         !element.disabled &&
-        element.isConnected
+        element.isConnected &&
+        !element.closest('[inert]')
       ) {
         return this.focusElement(element);
       }
@@ -2772,6 +2861,8 @@ showView(name) {
     }
 
     const report = {
+      version: "4.0",
+
       initialized: this.initialized,
       destroyed: this.destroyed,
 

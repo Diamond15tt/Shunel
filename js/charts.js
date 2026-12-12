@@ -1,41 +1,70 @@
+
 /* ==========================================================================
    SHUNEL — COSTA RICA TOP 50
-   Cliente del ranking diario de Spotify Costa Rica.
+   Frontend Chart Controller v5.0
 
-   - Obtención del ranking desde Vercel con timeout por intento y reintentos
-     (backoff exponencial con jitter, respeta Retry-After).
-   - Validación y normalización estricta de respuestas y canciones.
-   - Renderizado seguro mediante textContent (sin innerHTML).
-   - Lista semántica (ol/li) con navegación por teclado y etiquetas ARIA.
-   - Copia local (stale-while-revalidate) para pintar al instante.
-   - Actualización manual y automática sin solapamientos.
-   - Pausa la actualización con la pestaña oculta y reanuda al volver.
-   - Reanuda al recuperar la conexión.
-   - Una sola instancia por contenedor; destroy() limpia todo.
-   - Compatibilidad con la API anterior.
+   Compatible con:
+   - app.js
+   - searchTracks()
+   - playChartTrack()
+   - /api/charts/cr
+
+   Características:
+   - Caché local stale-while-revalidate.
+   - Validación estricta de respuestas.
+   - Timeout y reintentos con backoff y jitter.
+   - Respeta Retry-After.
+   - Control de solicitudes simultáneas.
+   - Protección contra respuestas antiguas.
+   - Actualización automática y manual.
+   - Pausa cuando la pestaña está oculta.
+   - Recuperación al volver a tener conexión.
+   - Renderizado seguro mediante textContent.
+   - Navegación por teclado y accesibilidad.
+   - Compatibilidad con Safari/iOS.
+   - Una instancia por contenedor.
+   - Limpieza completa mediante destroy().
    ========================================================================== */
 
-const CHART_ENDPOINT = "/api/charts/cr";
-const CHART_REFRESH_MS = 60 * 60 * 1000;
-const CHART_ERROR_RETRY_MS = 2 * 60 * 1000;
-const CHART_TIMEOUT_MS = 10000;
-const CHART_MAX_ATTEMPTS = 3;
-const CHART_RETRY_BASE_MS = 800;
-const CHART_RETRY_MAX_MS = 8000;
-const CHART_LIMIT = 50;
 
-const CACHE_KEY = "shunel:chart:cr:v1";
-const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/* ==========================================================================
+   CONFIGURATION
+========================================================================== */
 
-const PLAY_NOTICE_MS = 5000;
-const SKELETON_ROWS = 8;
+const CONFIG = Object.freeze({
+  endpoint: "/api/charts/cr",
 
-const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+  refreshInterval: 60 * 60 * 1000,
+  errorRetryInterval: 2 * 60 * 1000,
+
+  timeout: 10000,
+  maxAttempts: 3,
+
+  retryBase: 800,
+  retryMax: 8000,
+  retryAfterMax: 30000,
+
+  maxTracks: 50,
+  maxResponseSize: 512 * 1024,
+
+  cacheKey: "shunel:chart:cr:v2",
+  cacheVersion: 2,
+  cacheMaxAge: 24 * 60 * 60 * 1000,
+
+  playNoticeDuration: 5000,
+  skeletonRows: 8,
+
+  sourceUrl:
+    "https://kworb.net/spotify/country/cr_daily.html",
+
+  retryableStatuses: new Set([
+    408, 425, 429, 500, 502, 503, 504
+  ])
+});
 
 const STYLE_ID = "shunel-chart-styles";
 
-const SOURCE_URL =
-  "https://kworb.net/spotify/country/cr_daily.html";
+const instances = new WeakMap();
 
 const streamsFormatter = new Intl.NumberFormat("es-CR");
 
@@ -50,18 +79,24 @@ const timeFormatter = new Intl.DateTimeFormat("es-CR", {
   minute: "2-digit"
 });
 
-/* Una instancia activa por contenedor. */
-const instances = new WeakMap();
 
 /* ==========================================================================
-   HELPERS
+   GENERAL HELPERS
 ========================================================================== */
 
 function safeText(value) {
   return String(value ?? "");
 }
 
-function normalizeNumber(value, fallback = 0) {
+function isObject(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
+}
+
+function normalizeNumber(value, fallback = NaN) {
   if (
     value === null ||
     value === undefined ||
@@ -71,19 +106,32 @@ function normalizeNumber(value, fallback = 0) {
     return fallback;
   }
 
-  const number = Number(
-    typeof value === "string"
-      ? value.replace(/[\s,]/g, "")
-      : value
-  );
+  const normalized = typeof value === "string"
+    ? value.trim().replace(/[\s,]/g, "")
+    : value;
+
+  if (normalized === "") return fallback;
+
+  const number = Number(normalized);
 
   return Number.isFinite(number)
     ? number
     : fallback;
 }
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isValidDate(value) {
+  return (
+    value instanceof Date &&
+    Number.isFinite(value.getTime())
+  );
+}
+
 function formatStreams(value) {
-  const number = normalizeNumber(value, NaN);
+  const number = normalizeNumber(value);
 
   if (!Number.isFinite(number) || number <= 0) {
     return "Reproducciones no disponibles";
@@ -99,28 +147,57 @@ function formatChartDate(value) {
 
   const match = /^(\d{4})[-/.](\d{2})[-/.](\d{2})/.exec(text);
 
-  const date = match
-    ? new Date(
-        Number(match[1]),
-        Number(match[2]) - 1,
-        Number(match[3])
-      )
-    : new Date(text);
+  let date;
 
-  if (Number.isNaN(date.getTime())) {
-    return text;
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+
+    date = new Date(year, month - 1, day);
+
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      return text;
+    }
+  } else {
+    date = new Date(text);
   }
 
-  return dateFormatter.format(date);
+  return isValidDate(date)
+    ? dateFormatter.format(date)
+    : text;
 }
 
 function formatTime(timestamp) {
   const date = new Date(timestamp);
 
-  return Number.isNaN(date.getTime())
-    ? ""
-    : timeFormatter.format(date);
+  return isValidDate(date)
+    ? timeFormatter.format(date)
+    : "";
 }
+
+function createElement(tag, className = "", text) {
+  const element = document.createElement(tag);
+
+  if (className) {
+    element.className = className;
+  }
+
+  if (text !== undefined) {
+    element.textContent = safeText(text);
+  }
+
+  return element;
+}
+
+
+/* ==========================================================================
+   MOVEMENT NORMALIZATION
+========================================================================== */
 
 function resolveMovement(track, rank) {
   const explicit = safeText(track?.movementType)
@@ -128,19 +205,24 @@ function resolveMovement(track, rank) {
     .toLowerCase();
 
   if (explicit === "new") {
-    return { type: "new", movement: 0 };
+    return {
+      type: "new",
+      movement: 0
+    };
   }
 
   if (explicit === "reentry") {
-    return { type: "reentry", movement: 0 };
+    return {
+      type: "reentry",
+      movement: 0
+    };
   }
 
   const previous = normalizeNumber(
-    track?.previousPosition,
-    NaN
+    track?.previousPosition
   );
 
-  let movement = normalizeNumber(track?.movement, NaN);
+  let movement = normalizeNumber(track?.movement);
 
   if (
     !Number.isFinite(movement) &&
@@ -155,17 +237,44 @@ function resolveMovement(track, rank) {
   }
 
   if (explicit === "up") {
-    return { type: "up", movement: Math.abs(movement) };
+    return {
+      type: "up",
+      movement: Math.abs(movement)
+    };
   }
 
   if (explicit === "down") {
-    return { type: "down", movement: -Math.abs(movement) };
+    return {
+      type: "down",
+      movement: -Math.abs(movement)
+    };
   }
 
-  if (movement > 0) return { type: "up", movement };
-  if (movement < 0) return { type: "down", movement };
+  if (explicit === "stable") {
+    return {
+      type: "stable",
+      movement: 0
+    };
+  }
 
-  return { type: "stable", movement: 0 };
+  if (movement > 0) {
+    return {
+      type: "up",
+      movement
+    };
+  }
+
+  if (movement < 0) {
+    return {
+      type: "down",
+      movement
+    };
+  }
+
+  return {
+    type: "stable",
+    movement: 0
+  };
 }
 
 function movementLabel(track) {
@@ -191,7 +300,10 @@ function movementLabel(track) {
 
 function movementText(track) {
   const amount = Math.abs(track.movement);
-  const places = amount === 1 ? "puesto" : "puestos";
+
+  const places = amount === 1
+    ? "puesto"
+    : "puestos";
 
   switch (track.movementType) {
     case "new":
@@ -232,8 +344,13 @@ function movementClass(track) {
   }
 }
 
+
+/* ==========================================================================
+   TRACK NORMALIZATION
+========================================================================== */
+
 function normalizeTrack(track, index) {
-  if (!track || typeof track !== "object") {
+  if (!isObject(track)) {
     return null;
   }
 
@@ -244,14 +361,29 @@ function normalizeTrack(track, index) {
     return null;
   }
 
-  const rank = Math.max(
-    1,
-    Math.floor(normalizeNumber(track.rank, index + 1))
+  const rawRank = normalizeNumber(
+    track.rank,
+    index + 1
   );
 
-  const { type, movement } = resolveMovement(track, rank);
+  if (
+    !Number.isInteger(rawRank) ||
+    rawRank < 1 ||
+    rawRank > CONFIG.maxTracks
+  ) {
+    return null;
+  }
 
-  const streams = normalizeNumber(track.streams, NaN);
+  const rank = rawRank;
+
+  const movementData = resolveMovement(track, rank);
+
+  const streams = normalizeNumber(track.streams);
+
+  const previousPosition = normalizeNumber(
+    track.previousPosition,
+    0
+  );
 
   return {
     rank,
@@ -263,18 +395,24 @@ function normalizeTrack(track, index) {
         ? streams
         : null,
 
-    movement,
-    movementType: type,
+    movement: movementData.movement,
+    movementType: movementData.type,
 
-    previousPosition: normalizeNumber(
-      track.previousPosition,
-      0
-    )
+    previousPosition:
+      Number.isFinite(previousPosition) &&
+      previousPosition > 0
+        ? previousPosition
+        : 0
   };
 }
 
+
+/* ==========================================================================
+   PAYLOAD VALIDATION
+========================================================================== */
+
 function normalizePayload(payload) {
-  if (!payload || typeof payload !== "object") {
+  if (!isObject(payload)) {
     throw new Error(
       "El servidor devolvió una respuesta inválida."
     );
@@ -293,22 +431,33 @@ function normalizePayload(payload) {
     );
   }
 
-  const seen = new Set();
+  const tracks = [];
+  const seenSongs = new Set();
+  const seenRanks = new Set();
 
-  let tracks = payload.tracks
-    .map(normalizeTrack)
-    .filter(Boolean)
-    .sort((a, b) => a.rank - b.rank)
-    .filter(track => {
-      const key =
-        `${track.artist}\u0000${track.title}`.toLowerCase();
+  for (let index = 0; index < payload.tracks.length; index++) {
+    const track = normalizeTrack(
+      payload.tracks[index],
+      index
+    );
 
-      if (seen.has(key)) return false;
+    if (!track) continue;
 
-      seen.add(key);
-      return true;
-    })
-    .slice(0, CHART_LIMIT);
+    const songKey = [
+      track.artist.toLocaleLowerCase(),
+      track.title.toLocaleLowerCase()
+    ].join("\u0000");
+
+    if (seenSongs.has(songKey)) continue;
+    if (seenRanks.has(track.rank)) continue;
+
+    seenSongs.add(songKey);
+    seenRanks.add(track.rank);
+
+    tracks.push(track);
+  }
+
+  tracks.sort((a, b) => a.rank - b.rank);
 
   if (!tracks.length) {
     throw new Error(
@@ -316,13 +465,8 @@ function normalizePayload(payload) {
     );
   }
 
-  /* Si hay posiciones repetidas, se renumera según el orden recibido. */
-
-  if (new Set(tracks.map(t => t.rank)).size !== tracks.length) {
-    tracks = tracks.map((track, index) => ({
-      ...track,
-      rank: index + 1
-    }));
+  if (tracks.length > CONFIG.maxTracks) {
+    tracks.length = CONFIG.maxTracks;
   }
 
   return {
@@ -331,43 +475,61 @@ function normalizePayload(payload) {
   };
 }
 
-function signatureOf(tracks) {
-  return tracks
-    .map(t =>
-      [
-        t.rank,
-        t.artist,
-        t.title,
-        t.streams,
-        t.movementType,
-        t.movement
-      ].join("|")
-    )
-    .join("\n");
-}
 
 /* ==========================================================================
-   LOCAL CACHE (stale-while-revalidate)
+   DATA SIGNATURE
+========================================================================== */
+
+function signatureOf(tracks) {
+  return JSON.stringify(
+    tracks.map(track => [
+      track.rank,
+      track.artist,
+      track.title,
+      track.streams,
+      track.movementType,
+      track.movement,
+      track.previousPosition
+    ])
+  );
+}
+
+
+/* ==========================================================================
+   LOCAL CACHE
 ========================================================================== */
 
 function readCache() {
   try {
-    const raw = window.localStorage.getItem(CACHE_KEY);
+    const raw = window.localStorage.getItem(
+      CONFIG.cacheKey
+    );
 
     if (!raw) return null;
 
     const entry = JSON.parse(raw);
 
     if (
-      !entry ||
-      typeof entry.savedAt !== "number" ||
-      Date.now() - entry.savedAt > CACHE_MAX_AGE_MS
+      !isObject(entry) ||
+      entry.version !== CONFIG.cacheVersion ||
+      !Number.isFinite(entry.savedAt)
     ) {
       return null;
     }
 
+    const age = Date.now() - entry.savedAt;
+
+    if (
+      age < 0 ||
+      age > CONFIG.cacheMaxAge
+    ) {
+      return null;
+    }
+
+    const payload = normalizePayload(entry.payload);
+
     return {
-      payload: normalizePayload(entry.payload),
+      payload,
       savedAt: entry.savedAt
     };
 
@@ -378,20 +540,46 @@ function readCache() {
 
 function writeCache(payload) {
   try {
+    const entry = {
+      version: CONFIG.cacheVersion,
+      savedAt: Date.now(),
+
+      payload: {
+        ok: true,
+        chartId: payload.chartId,
+        parserVersion: payload.parserVersion,
+        country: payload.country,
+        countryCode: payload.countryCode,
+        chart: payload.chart,
+        date: payload.date,
+        chartDate: payload.chartDate,
+        updatedAt: payload.updatedAt,
+        count: payload.count,
+        totalAvailable: payload.totalAvailable,
+        quality: payload.quality,
+        source: payload.source,
+        tracks: payload.tracks
+      }
+    };
+
     window.localStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify({
-        savedAt: Date.now(),
-        payload: {
-          date: payload.date,
-          tracks: payload.tracks
-        }
-      })
+      CONFIG.cacheKey,
+      JSON.stringify(entry)
     );
+
   } catch {
-    /* Almacenamiento no disponible o lleno: se ignora. */
+    // La caché es opcional. La aplicación sigue funcionando.
   }
 }
+
+function clearCache() {
+  try {
+    window.localStorage.removeItem(CONFIG.cacheKey);
+  } catch {
+    // Almacenamiento no disponible.
+  }
+}
+
 
 /* ==========================================================================
    STYLES
@@ -451,7 +639,6 @@ function injectStyles() {
     }
 
     .shunel-chart__refresh:hover:not(:disabled) {
-      background: rgba(255,255,255,.07);
       background: color-mix(in srgb, currentColor 8%, transparent);
     }
 
@@ -518,7 +705,6 @@ function injectStyles() {
 
     @media (hover: hover) {
       button.shunel-chart__row:hover:not([aria-disabled="true"]) {
-        background: rgba(255,255,255,.045);
         background: color-mix(in srgb, currentColor 6%, transparent);
       }
     }
@@ -637,7 +823,6 @@ function injectStyles() {
       display: block;
       height: 10px;
       border-radius: 5px;
-      background: rgba(255,255,255,.1);
       background: color-mix(in srgb, currentColor 12%, transparent);
       animation: shunel-chart-pulse 1.4s ease-in-out infinite;
     }
@@ -690,23 +875,10 @@ function injectStyles() {
   document.head.appendChild(style);
 }
 
+
 /* ==========================================================================
-   DOM HELPERS
+   CONTAINER
 ========================================================================== */
-
-function createElement(tag, className, text) {
-  const element = document.createElement(tag);
-
-  if (className) {
-    element.className = className;
-  }
-
-  if (text !== undefined) {
-    element.textContent = safeText(text);
-  }
-
-  return element;
-}
 
 function resolveContainer(container) {
   if (
@@ -721,7 +893,7 @@ function resolveContainer(container) {
       const selected = document.querySelector(container);
 
       if (selected) return selected;
-    } catch (error) {
+    } catch {
       console.warn(
         "[Shunel Charts] Selector inválido:",
         container
@@ -754,7 +926,7 @@ function resolveContainer(container) {
 
   if (!fallback) {
     throw new Error(
-      "No se encontró #spotifyCostaRicaTop50, .home-discover, main ni body. Revisa el HTML."
+      "No se encontró un contenedor válido para el Top 50."
     );
   }
 
@@ -762,6 +934,7 @@ function resolveContainer(container) {
 
   return section;
 }
+
 
 /* ==========================================================================
    LAYOUT
@@ -805,8 +978,7 @@ function buildLayout(root) {
 
   const meta = createElement(
     "span",
-    "shunel-chart__meta",
-    ""
+    "shunel-chart__meta"
   );
 
   meta.setAttribute("aria-live", "polite");
@@ -847,7 +1019,7 @@ function buildLayout(root) {
 
   const sourceLink = document.createElement("a");
 
-  sourceLink.href = SOURCE_URL;
+  sourceLink.href = CONFIG.sourceUrl;
   sourceLink.target = "_blank";
   sourceLink.rel = "noopener noreferrer";
 
@@ -871,31 +1043,53 @@ function buildLayout(root) {
   };
 }
 
+
 /* ==========================================================================
-   RENDER
+   RENDERING
 ========================================================================== */
 
 function renderSkeleton(list) {
   const fragment = document.createDocumentFragment();
 
-  for (let i = 0; i < SKELETON_ROWS; i++) {
-    const item = createElement("li", "shunel-chart__item");
+  for (let index = 0; index < CONFIG.skeletonRows; index++) {
+    const item = createElement(
+      "li",
+      "shunel-chart__item"
+    );
 
     item.setAttribute("aria-hidden", "true");
 
-    const row = createElement("div", "shunel-chart__row");
-
-    const song = createElement("span", "shunel-chart__song");
-
-    song.append(
-      createElement("span", "shunel-chart__skeleton-bar"),
-      createElement("span", "shunel-chart__skeleton-bar is-short")
+    const row = createElement(
+      "div",
+      "shunel-chart__row"
     );
 
-    const stats = createElement("span", "shunel-chart__stats");
+    const song = createElement(
+      "span",
+      "shunel-chart__song"
+    );
+
+    song.append(
+      createElement(
+        "span",
+        "shunel-chart__skeleton-bar"
+      ),
+      createElement(
+        "span",
+        "shunel-chart__skeleton-bar is-short"
+      )
+    );
+
+    const stats = createElement(
+      "span",
+      "shunel-chart__stats"
+    );
 
     stats.append(
-      createElement("span", "shunel-chart__skeleton-bar is-tiny")
+      createElement(
+        "span",
+        "shunel-chart__skeleton-bar is-tiny"
+      )
     );
 
     row.append(
@@ -916,8 +1110,13 @@ function renderSkeleton(list) {
 function renderTracks(list, tracks, playable) {
   const fragment = document.createDocumentFragment();
 
-  tracks.forEach((track, index) => {
-    const item = createElement("li", "shunel-chart__item");
+  for (let index = 0; index < tracks.length; index++) {
+    const track = tracks[index];
+
+    const item = createElement(
+      "li",
+      "shunel-chart__item"
+    );
 
     const row = createElement(
       playable ? "button" : "div",
@@ -1001,14 +1200,15 @@ function renderTracks(list, tracks, playable) {
 
     item.appendChild(row);
     fragment.appendChild(item);
-  });
+  }
 
   list.replaceChildren(fragment);
   list.removeAttribute("aria-busy");
 }
 
+
 /* ==========================================================================
-   FETCH
+   NETWORK ERRORS
 ========================================================================== */
 
 class ChartError extends Error {
@@ -1016,6 +1216,7 @@ class ChartError extends Error {
     super(message);
 
     this.name = "ChartError";
+
     this.status = options.status || 0;
     this.retryable = Boolean(options.retryable);
     this.retryAfterMs = options.retryAfterMs || 0;
@@ -1031,6 +1232,32 @@ function makeAbortError() {
   return error;
 }
 
+function parseRetryAfter(header) {
+  if (!header) return 0;
+
+  const seconds = Number(header);
+
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return clamp(
+      seconds * 1000,
+      0,
+      CONFIG.retryAfterMax
+    );
+  }
+
+  const timestamp = Date.parse(header);
+
+  if (!Number.isFinite(timestamp)) {
+    return 0;
+  }
+
+  return clamp(
+    timestamp - Date.now(),
+    0,
+    CONFIG.retryAfterMax
+  );
+}
+
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -1038,35 +1265,35 @@ function sleep(ms, signal) {
       return;
     }
 
-    const onAbort = () => {
+    let timer;
+
+    const cleanup = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      cleanup();
       reject(makeAbortError());
     };
 
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+    timer = setTimeout(() => {
+      cleanup();
       resolve();
     }, ms);
 
-    signal.addEventListener("abort", onAbort, { once: true });
+    signal.addEventListener(
+      "abort",
+      onAbort,
+      { once: true }
+    );
   });
 }
 
-function parseRetryAfter(header) {
-  if (!header) return 0;
 
-  const seconds = Number(header);
-
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1000;
-  }
-
-  const date = Date.parse(header);
-
-  return Number.isFinite(date)
-    ? Math.max(0, date - Date.now())
-    : 0;
-}
+/* ==========================================================================
+   HTTP REQUEST
+========================================================================== */
 
 async function fetchOnce(outerSignal) {
   if (outerSignal.aborted) {
@@ -1077,28 +1304,34 @@ async function fetchOnce(outerSignal) {
 
   let timedOut = false;
 
-  const onOuterAbort = () => controller.abort();
+  const onOuterAbort = () => {
+    controller.abort();
+  };
 
-  outerSignal.addEventListener("abort", onOuterAbort, {
-    once: true
-  });
+  outerSignal.addEventListener(
+    "abort",
+    onOuterAbort,
+    { once: true }
+  );
 
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, CHART_TIMEOUT_MS);
+  }, CONFIG.timeout);
 
-  const timeoutError = () =>
-    new ChartError(
-      "El servidor tardó demasiado en responder.",
-      { retryable: true, code: "timeout" }
-    );
+  const timeoutError = () => new ChartError(
+    "El servidor tardó demasiado en responder.",
+    {
+      retryable: true,
+      code: "timeout"
+    }
+  );
 
   try {
     let response;
 
     try {
-      response = await fetch(CHART_ENDPOINT, {
+      response = await fetch(CONFIG.endpoint, {
         method: "GET",
 
         headers: {
@@ -1107,16 +1340,25 @@ async function fetchOnce(outerSignal) {
 
         cache: "no-store",
         credentials: "same-origin",
+        redirect: "error",
         signal: controller.signal
       });
 
-    } catch (error) {
-      if (outerSignal.aborted) throw makeAbortError();
-      if (timedOut) throw timeoutError();
+    } catch {
+      if (outerSignal.aborted) {
+        throw makeAbortError();
+      }
+
+      if (timedOut) {
+        throw timeoutError();
+      }
 
       throw new ChartError(
         "No se pudo conectar con el servidor del ranking.",
-        { retryable: true, code: "network" }
+        {
+          retryable: true,
+          code: "network"
+        }
       );
     }
 
@@ -1124,36 +1366,120 @@ async function fetchOnce(outerSignal) {
       let message =
         `Error del servidor (${response.status}).`;
 
-      try {
-        const body = await response.json();
+      let body = null;
 
-        if (body?.error) {
-          message = safeText(body.error);
+      try {
+        body = await response.text();
+
+        if (body.length <= 10000) {
+          const parsed = JSON.parse(body);
+
+          if (parsed?.error) {
+            message = safeText(parsed.error);
+          }
         }
-      } catch {}
+      } catch {
+        // El cuerpo de error puede no ser JSON.
+      }
+
+      if (timedOut) {
+        throw timeoutError();
+      }
 
       throw new ChartError(message, {
         status: response.status,
-        retryable: RETRYABLE_STATUS.has(response.status),
+
+        retryable: CONFIG.retryableStatuses.has(
+          response.status
+        ),
+
         retryAfterMs: parseRetryAfter(
           response.headers.get("Retry-After")
         ),
+
         code: "http"
       });
+    }
+
+    const contentType = safeText(
+      response.headers.get("Content-Type")
+    ).toLowerCase();
+
+    if (
+      !contentType.includes("application/json") &&
+      !contentType.includes("+json")
+    ) {
+      throw new ChartError(
+        "El servidor no devolvió contenido JSON.",
+        {
+          code: "content_type"
+        }
+      );
+    }
+
+    const declaredLength = normalizeNumber(
+      response.headers.get("Content-Length")
+    );
+
+    if (
+      Number.isFinite(declaredLength) &&
+      declaredLength > CONFIG.maxResponseSize
+    ) {
+      throw new ChartError(
+        "La respuesta del ranking supera el tamaño permitido.",
+        {
+          code: "response_size"
+        }
+      );
+    }
+
+    let raw;
+
+    try {
+      raw = await response.text();
+
+    } catch {
+      if (outerSignal.aborted) {
+        throw makeAbortError();
+      }
+
+      if (timedOut) {
+        throw timeoutError();
+      }
+
+      throw new ChartError(
+        "No se pudo leer la respuesta del ranking.",
+        {
+          retryable: true,
+          code: "body"
+        }
+      );
+    }
+
+    if (timedOut) {
+      throw timeoutError();
+    }
+
+    if (raw.length > CONFIG.maxResponseSize) {
+      throw new ChartError(
+        "La respuesta del ranking supera el tamaño permitido.",
+        {
+          code: "response_size"
+        }
+      );
     }
 
     let payload;
 
     try {
-      payload = await response.json();
+      payload = JSON.parse(raw);
 
-    } catch (error) {
-      if (outerSignal.aborted) throw makeAbortError();
-      if (timedOut) throw timeoutError();
-
+    } catch {
       throw new ChartError(
-        "El servidor devolvió una respuesta que no es JSON válido.",
-        { code: "json" }
+        "El servidor devolvió una respuesta JSON inválida.",
+        {
+          code: "json"
+        }
       );
     }
 
@@ -1161,14 +1487,31 @@ async function fetchOnce(outerSignal) {
 
   } finally {
     clearTimeout(timer);
-    outerSignal.removeEventListener("abort", onOuterAbort);
+
+    outerSignal.removeEventListener(
+      "abort",
+      onOuterAbort
+    );
   }
 }
+
+
+/* ==========================================================================
+   RETRY MANAGER
+========================================================================== */
 
 async function fetchChart(signal) {
   let lastError;
 
-  for (let attempt = 0; attempt < CHART_MAX_ATTEMPTS; attempt++) {
+  for (
+    let attempt = 0;
+    attempt < CONFIG.maxAttempts;
+    attempt++
+  ) {
+    if (signal.aborted) {
+      throw makeAbortError();
+    }
+
     try {
       return await fetchOnce(signal);
 
@@ -1183,24 +1526,30 @@ async function fetchChart(signal) {
         typeof navigator !== "undefined" &&
         navigator.onLine === false;
 
-      if (
+      const shouldStop =
         !error?.retryable ||
         offline ||
-        attempt === CHART_MAX_ATTEMPTS - 1
-      ) {
+        attempt === CONFIG.maxAttempts - 1;
+
+      if (shouldStop) {
         throw error;
       }
 
-      const backoff = Math.min(
-        CHART_RETRY_MAX_MS,
-        CHART_RETRY_BASE_MS * 2 ** attempt
+      const exponential = Math.min(
+        CONFIG.retryMax,
+        CONFIG.retryBase * 2 ** attempt
       );
 
+      const jitter =
+        exponential * Math.random() * 0.3;
+
+      const backoff = exponential + jitter;
+
       const delay = Math.min(
-        CHART_RETRY_MAX_MS,
+        CONFIG.retryAfterMax,
         Math.max(
           error.retryAfterMs || 0,
-          backoff + Math.random() * backoff * 0.3
+          backoff
         )
       );
 
@@ -1211,17 +1560,28 @@ async function fetchChart(signal) {
   throw lastError;
 }
 
+
 /* ==========================================================================
    MAIN INITIALIZER
 ========================================================================== */
 
 /**
- * Monta el Top 50 y devuelve controles para actualizarlo o desmontarlo.
+ * Inicializa el ranking de Spotify Costa Rica.
  *
- * @param {Object} options
- * @param {Function} [options.searchTracks]  Compatibilidad con la API anterior.
- * @param {Function} [options.onPlay]        Recibe la canción pulsada.
- * @param {Element|string} [options.container]
+ * API pública:
+ *
+ * initCostaRicaTop50({
+ *   searchTracks,
+ *   onPlay,
+ *   container
+ * });
+ *
+ * Métodos:
+ * - refresh()
+ * - getData()
+ * - getElement()
+ * - isDestroyed()
+ * - destroy()
  */
 
 export function initCostaRicaTop50({
@@ -1229,14 +1589,6 @@ export function initCostaRicaTop50({
   onPlay,
   container
 } = {}) {
-
-  injectStyles();
-
-  /*
-   * searchTracks se mantiene por compatibilidad con la integración
-   * anterior. La búsqueda y reproducción se delegan a onPlay,
-   * que recibe los datos de cada canción.
-   */
 
   if (
     searchTracks !== undefined &&
@@ -1256,6 +1608,8 @@ export function initCostaRicaTop50({
     );
   }
 
+  injectStyles();
+
   const root = resolveContainer(container);
 
   if (!root) {
@@ -1264,7 +1618,7 @@ export function initCostaRicaTop50({
     );
   }
 
-  /* Evita instancias duplicadas sobre el mismo contenedor. */
+  /* Destruye una instancia anterior del mismo contenedor. */
 
   instances.get(root)?.destroy();
 
@@ -1272,12 +1626,22 @@ export function initCostaRicaTop50({
 
   const playable = typeof onPlay === "function";
 
-  root.classList.toggle("is-readonly", !playable);
+  root.classList.toggle(
+    "is-readonly",
+    !playable
+  );
+
+
+  /* ========================================================================
+     INSTANCE STATE
+  ======================================================================== */
 
   let lastPayload = null;
   let currentTracks = [];
+
   let lastSignature = null;
   let lastSuccessAt = 0;
+
   let fromLocalCache = false;
 
   let destroyed = false;
@@ -1296,12 +1660,16 @@ export function initCostaRicaTop50({
     isError: false
   };
 
-  /* =========================================
+
+  /* ========================================================================
      STATUS
-  ========================================= */
+  ======================================================================== */
 
   function applyStatus(status) {
-    chartUI.state.textContent = safeText(status.message);
+    chartUI.state.textContent = safeText(
+      status.message
+    );
+
     chartUI.state.hidden = !status.visible;
 
     chartUI.state.setAttribute(
@@ -1318,14 +1686,16 @@ export function initCostaRicaTop50({
       status.isError ? "true" : "false";
   }
 
-  function setStatus(message, visible = true, isError = false) {
+  function setStatus(
+    message,
+    visible = true,
+    isError = false
+  ) {
     chartStatus = {
       message: safeText(message),
       visible,
       isError
     };
-
-    /* Si hay un aviso temporal visible, se restaura al terminar. */
 
     if (noticeTimer) return;
 
@@ -1347,7 +1717,7 @@ export function initCostaRicaTop50({
       if (!destroyed) {
         applyStatus(chartStatus);
       }
-    }, PLAY_NOTICE_MS);
+    }, CONFIG.playNoticeDuration);
   }
 
   function setLoading(loading) {
@@ -1372,14 +1742,14 @@ export function initCostaRicaTop50({
     const date = formatChartDate(lastPayload.date);
 
     parts.push(
-      date ? `Datos del ${date}` : "Ranking diario"
+      date
+        ? `Datos del ${date}`
+        : "Ranking diario"
     );
 
-    parts.push(`${lastPayload.tracks.length} canciones`);
-
-    if (lastPayload.cached) {
-      parts.push("Datos guardados");
-    }
+    parts.push(
+      `${currentTracks.length} canciones`
+    );
 
     if (fromLocalCache) {
       parts.push("Copia local");
@@ -1392,9 +1762,10 @@ export function initCostaRicaTop50({
       : "";
   }
 
-  /* =========================================
+
+  /* ========================================================================
      RENDERING
-  ========================================= */
+  ======================================================================== */
 
   function renderList() {
     const active = document.activeElement;
@@ -1404,13 +1775,18 @@ export function initCostaRicaTop50({
         ? Number(active.dataset?.rank)
         : NaN;
 
-    renderTracks(chartUI.list, currentTracks, playable);
+    renderTracks(
+      chartUI.list,
+      currentTracks,
+      playable
+    );
 
     if (Number.isFinite(focusedRank)) {
+      const selector =
+        `.shunel-chart__row[data-rank="${focusedRank}"]`;
+
       chartUI.list
-        .querySelector(
-          `.shunel-chart__row[data-rank="${focusedRank}"]`
-        )
+        .querySelector(selector)
         ?.focus?.({ preventScroll: true });
     }
   }
@@ -1429,14 +1805,20 @@ export function initCostaRicaTop50({
     updateMeta();
   }
 
-  /* =========================================
-     SCHEDULING
-  ========================================= */
+
+  /* ========================================================================
+     SCHEDULER
+  ======================================================================== */
+
+  function clearRefreshTimer() {
+    if (refreshTimer !== null) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
 
   function scheduleNext(delay) {
-    clearTimeout(refreshTimer);
-
-    refreshTimer = null;
+    clearRefreshTimer();
 
     if (destroyed) return;
 
@@ -1444,8 +1826,6 @@ export function initCostaRicaTop50({
       refreshTimer = null;
 
       if (destroyed) return;
-
-      /* Con la pestaña oculta no se consulta; se hará al volver. */
 
       if (document.hidden) {
         dueWhileHidden = true;
@@ -1456,33 +1836,37 @@ export function initCostaRicaTop50({
     }, delay);
   }
 
-  /* =========================================
+
+  /* ========================================================================
      REFRESH
-  ========================================= */
+  ======================================================================== */
 
   async function refresh() {
     if (destroyed) return;
 
     /*
-     * Cancela únicamente la petición de esta instancia.
+     * No se crean peticiones duplicadas.
+     * Si ya existe una actualización, se reutiliza.
      */
 
     if (activeRequest) {
-      activeRequest.abort();
-      activeRequest = null;
+      return activeRequest.promise;
     }
 
-    clearTimeout(refreshTimer);
-
-    refreshTimer = null;
+    clearRefreshTimer();
 
     dueWhileHidden = false;
 
     const controller = new AbortController();
 
-    activeRequest = controller;
-
     const currentSequence = ++requestSequence;
+
+    const request = {
+      controller,
+      promise: null
+    };
+
+    activeRequest = request;
 
     let succeeded = false;
 
@@ -1497,95 +1881,104 @@ export function initCostaRicaTop50({
       setStatus("Cargando ranking...");
     }
 
-    try {
-      const payload = await fetchChart(controller.signal);
-
-      if (
-        destroyed ||
-        controller.signal.aborted ||
-        currentSequence !== requestSequence
-      ) {
-        return;
-      }
-
-      succeeded = true;
-      fromLocalCache = false;
-      lastSuccessAt = Date.now();
-
-      applyPayload(payload);
-      writeCache(payload);
-
-      setStatus("", false);
-
-    } catch (error) {
-      if (destroyed || currentSequence !== requestSequence) {
-        return;
-      }
-
-      /*
-       * Las peticiones canceladas por una actualización nueva
-       * no deben mostrar errores.
-       */
-
-      if (error?.name === "AbortError") {
-        return;
-      }
-
-      console.error(
-        "[Shunel] Error cargando Top 50:",
-        error
-      );
-
-      const message =
-        error?.message || "No se pudo cargar el ranking.";
-
-      if (lastPayload?.tracks?.length) {
-        setStatus(
-          `No se pudo actualizar. Se muestran los últimos datos disponibles. ${message}`,
-          true,
-          true
+    request.promise = (async () => {
+      try {
+        const payload = await fetchChart(
+          controller.signal
         );
 
-      } else {
-        chartUI.list.replaceChildren();
-        chartUI.list.removeAttribute("aria-busy");
+        if (
+          destroyed ||
+          controller.signal.aborted ||
+          currentSequence !== requestSequence
+        ) {
+          return;
+        }
 
-        lastSignature = null;
+        succeeded = true;
 
-        setStatus(
-          `${message} Comprueba tu conexión e inténtalo de nuevo.`,
-          true,
-          true
+        fromLocalCache = false;
+        lastSuccessAt = Date.now();
+
+        applyPayload(payload);
+        writeCache(payload);
+
+        setStatus("", false);
+
+      } catch (error) {
+        if (
+          destroyed ||
+          currentSequence !== requestSequence
+        ) {
+          return;
+        }
+
+        if (error?.name === "AbortError") {
+          return;
+        }
+
+        console.error(
+          "[Shunel Charts] Error cargando Top 50:",
+          error
         );
+
+        const message =
+          error?.message ||
+          "No se pudo cargar el ranking.";
+
+        if (lastPayload?.tracks?.length) {
+          setStatus(
+            `No se pudo actualizar. Se muestran los últimos datos disponibles. ${message}`,
+            true,
+            true
+          );
+
+        } else {
+          chartUI.list.replaceChildren();
+
+          chartUI.list.removeAttribute(
+            "aria-busy"
+          );
+
+          lastSignature = null;
+
+          setStatus(
+            `${message} Comprueba tu conexión e inténtalo de nuevo.`,
+            true,
+            true
+          );
+        }
+
+      } finally {
+        /*
+         * Una petición antigua no puede modificar
+         * el estado de una petición posterior.
+         */
+
+        if (
+          activeRequest === request &&
+          currentSequence === requestSequence
+        ) {
+          activeRequest = null;
+
+          setLoading(false);
+
+          scheduleNext(
+            succeeded
+              ? CONFIG.refreshInterval
+              : CONFIG.errorRetryInterval
+          );
+        }
       }
+    })();
 
-    } finally {
-      /*
-       * Una petición antigua nunca modifica los controles
-       * de una petición más reciente.
-       */
-
-      if (activeRequest === controller) {
-        activeRequest = null;
-
-        setLoading(false);
-
-        scheduleNext(
-          succeeded
-            ? CHART_REFRESH_MS
-            : CHART_ERROR_RETRY_MS
-        );
-      }
-    }
+    return request.promise;
   }
 
-  /* =========================================
-     EVENTS
-  ========================================= */
 
-  function onRefreshClick() {
-    refresh();
-  }
+  /* ========================================================================
+     PLAYBACK
+  ======================================================================== */
 
   async function onListClick(event) {
     const row = event.target?.closest?.(
@@ -1602,7 +1995,17 @@ export function initCostaRicaTop50({
       return;
     }
 
-    const track = currentTracks[Number(row.dataset.index)];
+    const index = Number(row.dataset.index);
+
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= currentTracks.length
+    ) {
+      return;
+    }
+
+    const track = currentTracks[index];
 
     if (!track) return;
 
@@ -1623,7 +2026,7 @@ export function initCostaRicaTop50({
 
     } catch (error) {
       console.error(
-        "[Shunel] No se pudo reproducir desde el Top 50:",
+        "[Shunel Charts] Error de reproducción:",
         error
       );
 
@@ -1644,13 +2047,20 @@ export function initCostaRicaTop50({
     }
   }
 
+
+  /* ========================================================================
+     KEYBOARD NAVIGATION
+  ======================================================================== */
+
   function onListKeydown(event) {
-    if (
-      event.key !== "ArrowDown" &&
-      event.key !== "ArrowUp" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
+    const supportedKeys = [
+      "ArrowDown",
+      "ArrowUp",
+      "Home",
+      "End"
+    ];
+
+    if (!supportedKeys.includes(event.key)) {
       return;
     }
 
@@ -1662,38 +2072,61 @@ export function initCostaRicaTop50({
 
     if (!rows.length) return;
 
-    const current = rows.indexOf(document.activeElement);
+    const current = rows.indexOf(
+      document.activeElement
+    );
 
-    let next;
+    let next = current;
 
-    if (event.key === "Home") {
-      next = 0;
+    switch (event.key) {
+      case "Home":
+        next = 0;
+        break;
 
-    } else if (event.key === "End") {
-      next = rows.length - 1;
+      case "End":
+        next = rows.length - 1;
+        break;
 
-    } else if (current === -1) {
-      return;
+      case "ArrowDown":
+        if (current === -1) return;
 
-    } else if (event.key === "ArrowDown") {
-      next = Math.min(rows.length - 1, current + 1);
+        next = Math.min(
+          rows.length - 1,
+          current + 1
+        );
+        break;
 
-    } else {
-      next = Math.max(0, current - 1);
+      case "ArrowUp":
+        if (current === -1) return;
+
+        next = Math.max(
+          0,
+          current - 1
+        );
+        break;
     }
 
     event.preventDefault();
 
-    rows[next].focus();
+    rows[next]?.focus();
   }
+
+
+  /* ========================================================================
+     VISIBILITY AND CONNECTION
+  ======================================================================== */
 
   function onVisibilityChange() {
     if (destroyed || document.hidden) return;
 
     const stale =
-      Date.now() - lastSuccessAt >= CHART_REFRESH_MS;
+      !lastSuccessAt ||
+      Date.now() - lastSuccessAt >= CONFIG.refreshInterval;
 
-    if ((dueWhileHidden || stale) && !activeRequest) {
+    if (
+      (dueWhileHidden || stale) &&
+      !activeRequest
+    ) {
       refresh();
     }
   }
@@ -1710,24 +2143,44 @@ export function initCostaRicaTop50({
     refresh();
   }
 
+
+  /* ========================================================================
+     EVENT BINDING
+  ======================================================================== */
+
+  function onRefreshClick() {
+    refresh();
+  }
+
   chartUI.refreshButton.addEventListener(
     "click",
     onRefreshClick
   );
 
-  chartUI.list.addEventListener("click", onListClick);
-  chartUI.list.addEventListener("keydown", onListKeydown);
+  chartUI.list.addEventListener(
+    "click",
+    onListClick
+  );
+
+  chartUI.list.addEventListener(
+    "keydown",
+    onListKeydown
+  );
 
   document.addEventListener(
     "visibilitychange",
     onVisibilityChange
   );
 
-  window.addEventListener("online", onOnline);
+  window.addEventListener(
+    "online",
+    onOnline
+  );
 
-  /* =========================================
-     START
-  ========================================= */
+
+  /* ========================================================================
+     INITIAL CACHE
+  ======================================================================== */
 
   const cached = readCache();
 
@@ -1740,11 +2193,10 @@ export function initCostaRicaTop50({
     setStatus("", false);
   }
 
-  refresh();
 
-  /* =========================================
+  /* ========================================================================
      PUBLIC API
-  ========================================= */
+  ======================================================================== */
 
   const api = {
     refresh() {
@@ -1768,10 +2220,10 @@ export function initCostaRicaTop50({
 
       destroyed = true;
 
-      clearTimeout(refreshTimer);
+      clearRefreshTimer();
+
       clearTimeout(noticeTimer);
 
-      refreshTimer = null;
       noticeTimer = null;
 
       chartUI.refreshButton.removeEventListener(
@@ -1779,18 +2231,28 @@ export function initCostaRicaTop50({
         onRefreshClick
       );
 
-      chartUI.list.removeEventListener("click", onListClick);
-      chartUI.list.removeEventListener("keydown", onListKeydown);
+      chartUI.list.removeEventListener(
+        "click",
+        onListClick
+      );
+
+      chartUI.list.removeEventListener(
+        "keydown",
+        onListKeydown
+      );
 
       document.removeEventListener(
         "visibilitychange",
         onVisibilityChange
       );
 
-      window.removeEventListener("online", onOnline);
+      window.removeEventListener(
+        "online",
+        onOnline
+      );
 
       if (activeRequest) {
-        activeRequest.abort();
+        activeRequest.controller.abort();
         activeRequest = null;
       }
 
@@ -1801,14 +2263,33 @@ export function initCostaRicaTop50({
       }
 
       root.removeAttribute("aria-busy");
+
       root.classList.remove("is-readonly");
+
       root.replaceChildren();
     }
   };
 
+
+  /* ========================================================================
+     INSTANCE REGISTRATION
+  ======================================================================== */
+
   instances.set(root, api);
+
+  /*
+   * La primera carga empieza después de registrar
+   * la instancia para evitar inicializaciones repetidas.
+   */
+
+  refresh();
 
   return api;
 }
+
+
+/* ==========================================================================
+   DEFAULT EXPORT
+========================================================================== */
 
 export default initCostaRicaTop50;

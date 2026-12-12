@@ -1,5 +1,5 @@
 /* =========================================================
-   SHUNEL — LYRICS STUDIO 4.1
+   SHUNEL — LYRICS STUDIO 4.2
    Personalización, accesibilidad y gestión de preferencias
 
    FUNCIONES:
@@ -7,11 +7,11 @@
    - Tamaño de letra configurable
    - Movimiento y alineación
    - Colores activos
-   - Desplazamiento automático
-   - Ajuste fino de sincronización (-0.5s / +0.5s)
-   - Copiar letra limpia al portapapeles
+   - Desplazamiento automático (expuesto al motor de letras)
+   - Ajuste fino de sincronización (-0.5s / +0.5s, con límites)
+   - Copiar letra limpia al portapapeles (con alternativa)
    - Preferencias persistentes y versionadas
-   - Importación y exportación de ajustes
+   - Importación y exportación de ajustes (validada)
    - Detección de estados de letras (incl. instrumental)
    - Compatibilidad con Lyrics Engine
    - Accesibilidad de teclado y lectores de pantalla
@@ -23,17 +23,42 @@
 (() => {
   "use strict";
 
+  /* Evita doble carga del script: limpia la instancia anterior */
+  const previousInstance = window.ShunelLyricsStudio;
+  if (previousInstance && typeof previousInstance.destroy === "function") {
+    try {
+      previousInstance.destroy();
+    } catch {}
+  }
+
   /* =======================================================
      01. CONFIGURACIÓN GENERAL
   ======================================================= */
 
+  const VERSION = "4.2";
   const STORAGE_KEY = "shunel_lyrics_studio";
   const STORAGE_VERSION = 4;
 
   const MIN_SIZE = 16;
   const MAX_SIZE = 38;
 
-  const DEFAULTS = Object.freeze({
+  const MIN_OFFSET = -15;
+  const MAX_OFFSET = 15;
+
+  const SAVE_DELAY = 180;
+  const ANNOUNCE_HOLD = 3000;
+  const MAX_IMPORT_BYTES = 64 * 1024;
+
+  const CHANGE_EVENT = "shunel:lyrics-settings";
+
+  function deepFreeze(object) {
+    Object.values(object).forEach(value => {
+      if (value && typeof value === "object") deepFreeze(value);
+    });
+    return Object.freeze(object);
+  }
+
+  const DEFAULTS = deepFreeze({
     style: "pure",
     size: 25,
     motion: "smooth",
@@ -42,7 +67,7 @@
     autoScroll: true
   });
 
-  const OPTIONS = Object.freeze({
+  const OPTIONS = deepFreeze({
     style: [
       ["Pure", "pure"],
       ["Cinema", "cinema"],
@@ -70,7 +95,7 @@
     ]
   });
 
-  const LABELS = Object.freeze({
+  const LABELS = deepFreeze({
     loading: "Buscando letras...",
     empty: "No hay letras disponibles",
     synced: "Letras sincronizadas",
@@ -78,6 +103,40 @@
     instrumental: "Canción instrumental",
     error: "No se pudieron cargar las letras"
   });
+
+  const LOADING_HINTS = ["buscando", "cargando", "obteniendo"];
+  const ERROR_HINTS = [
+    "no se pudo cargar la letra",
+    "no se pudieron cargar las letras"
+  ];
+
+  const CONTAINER_ATTRIBUTES = [
+    "data-lyrics-style",
+    "data-lyrics-motion",
+    "data-lyrics-alignment",
+    "data-lyrics-color",
+    "data-lyrics-autoscroll",
+    "data-lyrics-state",
+    "data-reduced-motion",
+    "data-high-contrast"
+  ];
+
+  const TRIGGER_ATTRIBUTES = [
+    "aria-expanded",
+    "aria-controls",
+    "aria-haspopup"
+  ];
+
+  const PANEL_ATTRIBUTES = [
+    "aria-hidden",
+    "aria-label",
+    "aria-labelledby",
+    "aria-modal",
+    "role",
+    "tabindex",
+    "inert",
+    "data-studio-version"
+  ];
 
   /* =======================================================
      02. ESTADO INTERNO
@@ -90,29 +149,47 @@
   let trigger = null;
   let statusElement = null;
   let offsetValueElement = null;
+  let importInput = null;
+
+  const refs = {
+    range: null,
+    sizeValue: null,
+    autoScroll: null,
+    preview: null,
+    offsetMinus: null,
+    offsetPlus: null
+  };
 
   let observer = null;
+  let waitObserver = null;
+  let waitFrame = 0;
+  let observerFrame = 0;
+
   let initialized = false;
   let destroyed = false;
 
   let eventController = null;
-  let observerFrame = 0;
   let saveTimeout = null;
+  let pendingSave = false;
+
+  let announceTimer = null;
+  let announceHold = false;
 
   let createdTrigger = false;
   let createdPanel = false;
 
   let previousFocus = null;
   let originalPanelChildren = null;
-
+  let originalPanelAttributes = null;
   let originalTriggerAttributes = null;
   let originalContainerAttributes = null;
   let originalContainerSize = null;
 
   let reducedMotionQuery = null;
   let highContrastQuery = null;
+  const mediaCleanups = [];
 
-  let importInput = null;
+  let lastEmitted = "";
 
   /* =======================================================
      03. UTILIDADES
@@ -122,12 +199,33 @@
     return Math.min(max, Math.max(min, value));
   }
 
-  function isValidSize(value) {
-    return typeof value === "number" && Number.isFinite(value);
+  function toFiniteNumber(value) {
+    if (typeof value === "number") {
+      return Number.isFinite(value) ? value : null;
+    }
+
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    return null;
   }
 
   function normalizeBoolean(value) {
     return typeof value === "boolean" ? value : null;
+  }
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function hasOwn(object, key) {
+    return Object.prototype.hasOwnProperty.call(object, key);
+  }
+
+  function normalizeText(value) {
+    return String(value || "").toLowerCase();
   }
 
   function createElement(tag, className, text) {
@@ -137,16 +235,8 @@
     return node;
   }
 
-  function isConnected(element) {
-    return Boolean(
-      element &&
-      element.isConnected &&
-      document.documentElement.contains(element)
-    );
-  }
-
   function getOptionValues(key) {
-    return OPTIONS[key] ? OPTIONS[key].map(option => option[1]) : [];
+    return hasOwn(OPTIONS, key) ? OPTIONS[key].map(option => option[1]) : [];
   }
 
   function isValidOption(key, value) {
@@ -161,28 +251,76 @@
     }
   }
 
+  function listenMedia(query, handler, signal) {
+    if (!query) return;
+
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", handler, { signal });
+    } else if (typeof query.addListener === "function") {
+      query.addListener(handler);
+      mediaCleanups.push(() => query.removeListener(handler));
+    }
+  }
+
+  function snapshotAttributes(element, names) {
+    const snapshot = {};
+    names.forEach(name => {
+      snapshot[name] = element.getAttribute(name);
+    });
+    return snapshot;
+  }
+
+  function restoreAttributes(element, snapshot) {
+    if (!element || !snapshot) return;
+
+    Object.entries(snapshot).forEach(([name, value]) => {
+      if (value === null) element.removeAttribute(name);
+      else element.setAttribute(name, value);
+    });
+  }
+
+  function extractSource(data) {
+    return isPlainObject(data?.settings) ? data.settings : data;
+  }
+
   /* =======================================================
      04. VALIDACIÓN DE PREFERENCIAS
   ======================================================= */
 
-  function validateSettings(source) {
-    const result = { ...DEFAULTS };
+  function countValidKeys(source) {
+    if (!isPlainObject(source)) return 0;
 
-    if (!source || typeof source !== "object") {
-      return result;
-    }
+    let count = 0;
 
     Object.keys(OPTIONS).forEach(key => {
-      if (isValidOption(key, source[key])) {
+      if (hasOwn(source, key) && isValidOption(key, source[key])) count++;
+    });
+
+    if (hasOwn(source, "size") && toFiniteNumber(source.size) !== null) count++;
+    if (hasOwn(source, "autoScroll") && normalizeBoolean(source.autoScroll) !== null) count++;
+
+    return count;
+  }
+
+  function validateSettings(source, base = DEFAULTS) {
+    const result = { ...base };
+
+    if (!isPlainObject(source)) return result;
+
+    Object.keys(OPTIONS).forEach(key => {
+      if (hasOwn(source, key) && isValidOption(key, source[key])) {
         result[key] = source[key];
       }
     });
 
-    if (isValidSize(source.size)) {
-      result.size = clamp(Math.round(source.size), MIN_SIZE, MAX_SIZE);
+    const size = hasOwn(source, "size") ? toFiniteNumber(source.size) : null;
+    if (size !== null) {
+      result.size = clamp(Math.round(size), MIN_SIZE, MAX_SIZE);
     }
 
-    const autoScroll = normalizeBoolean(source.autoScroll);
+    const autoScroll = hasOwn(source, "autoScroll")
+      ? normalizeBoolean(source.autoScroll)
+      : null;
     if (autoScroll !== null) {
       result.autoScroll = autoScroll;
     }
@@ -197,63 +335,89 @@
   function loadSettings() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
+
       if (!raw) {
         settings = { ...DEFAULTS };
         return;
       }
 
       const saved = JSON.parse(raw);
-      if (!saved || typeof saved !== "object") {
+
+      if (!isPlainObject(saved)) {
         settings = { ...DEFAULTS };
+        saveSettings(true);
         return;
       }
 
-      const source =
-        saved.settings && typeof saved.settings === "object"
-          ? saved.settings
-          : saved;
+      settings = validateSettings(extractSource(saved));
 
-      settings = validateSettings(source);
-      saveSettings();
+      /* Solo reescribe si hay que migrar el formato */
+      if (saved.version !== STORAGE_VERSION || !isPlainObject(saved.settings)) {
+        saveSettings(true);
+      }
     } catch (error) {
       console.warn("[Lyrics Studio] No se pudieron cargar las preferencias.", error);
       settings = { ...DEFAULTS };
     }
   }
 
+  function writeSettings() {
+    pendingSave = false;
+
+    try {
+      const payload = {
+        version: STORAGE_VERSION,
+        settings: { ...settings }
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch (error) {
+      console.warn("[Lyrics Studio] No se pudieron guardar las preferencias.", error);
+    }
+  }
+
+  function cancelPendingSave() {
+    if (saveTimeout) {
+      clearTimeout(saveTimeout);
+      saveTimeout = null;
+    }
+    pendingSave = false;
+  }
+
+  function flushSave() {
+    if (saveTimeout) {
+      clearTimeout(saveTimeout);
+      saveTimeout = null;
+    }
+    if (pendingSave) writeSettings();
+  }
+
   function saveSettings(immediate = false) {
+    pendingSave = true;
+
     if (saveTimeout) {
       clearTimeout(saveTimeout);
       saveTimeout = null;
     }
 
-    const save = () => {
-      try {
-        const payload = {
-          version: STORAGE_VERSION,
-          settings: { ...settings }
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch (error) {
-        console.warn("[Lyrics Studio] No se pudieron guardar las preferencias.", error);
-      }
-    };
-
     if (immediate) {
-      save();
+      writeSettings();
       return;
     }
 
     saveTimeout = setTimeout(() => {
       saveTimeout = null;
-      save();
-    }, 180);
+      if (pendingSave) writeSettings();
+    }, SAVE_DELAY);
   }
 
   function handleStorageChange(event) {
-    if (event.key !== STORAGE_KEY) return;
+    const cleared = event.key === null;
+    if (!cleared && event.key !== STORAGE_KEY) return;
 
-    if (!event.newValue) {
+    /* Un cambio externo descarta cualquier guardado propio pendiente */
+    cancelPendingSave();
+
+    if (cleared || !event.newValue) {
       settings = { ...DEFAULTS };
       applySettings();
       return;
@@ -261,12 +425,9 @@
 
     try {
       const saved = JSON.parse(event.newValue);
-      const source =
-        saved?.settings && typeof saved.settings === "object"
-          ? saved.settings
-          : saved;
+      if (!isPlainObject(saved)) return;
 
-      settings = validateSettings(source);
+      settings = validateSettings(extractSource(saved));
       applySettings();
     } catch {}
   }
@@ -275,18 +436,20 @@
      06. CREACIÓN DE INTERFAZ
   ======================================================= */
 
-  function createSection(title) {
+  function createSection(title, headingId) {
     const section = createElement("section", "studio-section");
     const heading = createElement("h3", "studio-label", title);
+    if (headingId) heading.id = headingId;
     section.appendChild(heading);
     return section;
   }
 
   function createOptionGroup(title, settingName, options) {
-    const section = createSection(title);
+    const headingId = `lyricsStudio-${settingName}-label`;
+    const section = createSection(title, headingId);
     const grid = createElement("div", "studio-options");
     grid.setAttribute("role", "group");
-    grid.setAttribute("aria-label", title);
+    grid.setAttribute("aria-labelledby", headingId);
 
     options.forEach(([label, value]) => {
       const button = createElement("button", "studio-option", label);
@@ -302,7 +465,7 @@
   }
 
   function createSizeSection() {
-    const section = createSection("TAMAÑO");
+    const section = createSection("TAMAÑO", "lyricsStudio-size-label");
     const rangeInfo = createElement("div", "studio-range-info");
 
     const label = createElement("label", "", "Tamaño de letra");
@@ -310,6 +473,7 @@
 
     const sizeValue = createElement("strong", "", `${settings.size}px`);
     sizeValue.id = "lyricsStudioSizeValue";
+    refs.sizeValue = sizeValue;
 
     rangeInfo.appendChild(label);
     rangeInfo.appendChild(sizeValue);
@@ -323,13 +487,11 @@
     range.value = String(settings.size);
     range.id = "lyricsStudioSize";
     range.name = "lyricsStudioSize";
-    range.setAttribute("aria-label", "Tamaño de las letras");
-    range.setAttribute("aria-valuemin", String(MIN_SIZE));
-    range.setAttribute("aria-valuemax", String(MAX_SIZE));
+    refs.range = range;
 
     range.addEventListener(
       "input",
-      () => setSize(Number(range.value), false),
+      () => setSize(range.value, false),
       { signal: eventController.signal }
     );
 
@@ -352,63 +514,79 @@
 
   function updateUserOffsetBy(delta, resetZero = false) {
     const current = readCurrentUserOffset();
-    const next = resetZero ? 0 : Number((current + delta).toFixed(2));
+    const next = resetZero
+      ? 0
+      : clamp(Number((current + delta).toFixed(2)), MIN_OFFSET, MAX_OFFSET);
+
     if (typeof window.ShunelLyricsOffset?.set === "function") {
       window.ShunelLyricsOffset.set(next);
     } else if (container) {
       container.dataset.lyricsUserOffset = String(next);
     }
+
     refreshOffsetDisplay();
   }
 
   function refreshOffsetDisplay() {
     if (!offsetValueElement) return;
-    const val = readCurrentUserOffset();
-    const sign = val > 0 ? "+" : "";
-    offsetValueElement.textContent = `${sign}${val.toFixed(1)}s`;
+
+    /* "|| 0" evita mostrar "-0.0s" */
+    const value = (Math.round(readCurrentUserOffset() * 10) / 10) || 0;
+    const sign = value > 0 ? "+" : "";
+    offsetValueElement.textContent = `${sign}${value.toFixed(1)}s`;
+
+    if (refs.offsetMinus) refs.offsetMinus.disabled = value <= MIN_OFFSET;
+    if (refs.offsetPlus) refs.offsetPlus.disabled = value >= MAX_OFFSET;
   }
 
   function createScrollSection() {
-    const section = createSection("REPRODUCCIÓN");
+    const section = createSection("REPRODUCCIÓN", "lyricsStudio-playback-label");
 
-    const toggle = createElement("button", "studio-toggle");
-    toggle.type = "button";
-    toggle.id = "lyricsStudioAutoScroll";
-    toggle.setAttribute("aria-pressed", "true");
-    toggle.appendChild(createElement("span", "", "Desplazamiento automático"));
-    toggle.appendChild(createElement("span", "studio-switch"));
+    const toggleButton = createElement("button", "studio-toggle");
+    toggleButton.type = "button";
+    toggleButton.id = "lyricsStudioAutoScroll";
+    toggleButton.setAttribute("aria-pressed", "true");
+    toggleButton.appendChild(createElement("span", "", "Desplazamiento automático"));
+    toggleButton.appendChild(createElement("span", "studio-switch"));
+    refs.autoScroll = toggleButton;
 
-    toggle.addEventListener(
+    toggleButton.addEventListener(
       "click",
       () => setAutoScroll(!settings.autoScroll),
       { signal: eventController.signal }
     );
 
-    section.appendChild(toggle);
+    section.appendChild(toggleButton);
 
-    // Ajuste fino de sincronización para intros o videos desfasados
+    /* Ajuste fino de sincronización para intros o videos desfasados */
     const offsetRow = createElement("div", "studio-range-info");
     offsetRow.style.marginTop = "12px";
     offsetRow.appendChild(createElement("span", "", "Sincronización"));
+
     offsetValueElement = createElement("strong", "", "0.0s");
+    offsetValueElement.setAttribute("aria-live", "polite");
     offsetRow.appendChild(offsetValueElement);
     section.appendChild(offsetRow);
 
     const offsetActions = createElement("div", "studio-reset-actions");
+    const signal = eventController.signal;
+
     const minusBtn = createElement("button", "studio-reset-secondary", "-0.5s");
     minusBtn.type = "button";
     minusBtn.setAttribute("aria-label", "Atrasar letra medio segundo");
-    minusBtn.addEventListener("click", () => updateUserOffsetBy(-0.5), { signal: eventController.signal });
+    minusBtn.addEventListener("click", () => updateUserOffsetBy(-0.5), { signal });
+    refs.offsetMinus = minusBtn;
 
     const zeroBtn = createElement("button", "studio-reset-secondary", "0s");
     zeroBtn.type = "button";
     zeroBtn.setAttribute("aria-label", "Restablecer sincronización");
-    zeroBtn.addEventListener("click", () => updateUserOffsetBy(0, true), { signal: eventController.signal });
+    zeroBtn.addEventListener("click", () => updateUserOffsetBy(0, true), { signal });
 
     const plusBtn = createElement("button", "studio-reset-secondary", "+0.5s");
     plusBtn.type = "button";
     plusBtn.setAttribute("aria-label", "Adelantar letra medio segundo");
-    plusBtn.addEventListener("click", () => updateUserOffsetBy(0.5), { signal: eventController.signal });
+    plusBtn.addEventListener("click", () => updateUserOffsetBy(0.5), { signal });
+    refs.offsetPlus = plusBtn;
 
     offsetActions.append(minusBtn, zeroBtn, plusBtn);
     section.appendChild(offsetActions);
@@ -417,9 +595,11 @@
   }
 
   function createPreview() {
-    const section = createSection("VISTA PREVIA");
+    const section = createSection("VISTA PREVIA", "lyricsStudio-preview-label");
     const preview = createElement("div", "studio-preview");
     preview.id = "lyricsStudioPreview";
+    preview.setAttribute("aria-hidden", "true");
+    refs.preview = preview;
 
     preview.appendChild(createElement("p", "studio-preview-line", "La música continúa"));
     preview.appendChild(createElement("p", "studio-preview-active", "Sigue el ritmo de la canción"));
@@ -430,20 +610,21 @@
   }
 
   function createResetSection() {
-    const section = createSection("RESTABLECER");
+    const section = createSection("RESTABLECER", "lyricsStudio-reset-label");
     const buttons = createElement("div", "studio-reset-actions");
+    const signal = eventController.signal;
 
     const resetStyle = createElement("button", "studio-reset-secondary", "Restablecer estilo");
     resetStyle.type = "button";
-    resetStyle.addEventListener("click", resetStyleSettings, { signal: eventController.signal });
+    resetStyle.addEventListener("click", resetStyleSettings, { signal });
 
     const resetSize = createElement("button", "studio-reset-secondary", "Restablecer tamaño");
     resetSize.type = "button";
-    resetSize.addEventListener("click", resetSizeSettings, { signal: eventController.signal });
+    resetSize.addEventListener("click", resetSizeSettings, { signal });
 
     const resetAll = createElement("button", "studio-reset", "Restablecer todos los ajustes");
     resetAll.type = "button";
-    resetAll.addEventListener("click", reset, { signal: eventController.signal });
+    resetAll.addEventListener("click", reset, { signal });
 
     buttons.appendChild(resetStyle);
     buttons.appendChild(resetSize);
@@ -452,46 +633,102 @@
     return section;
   }
 
-  async function copyVisibleLyrics() {
-    if (!container || !isConnected(container)) return;
-    const lines = Array.from(container.querySelectorAll(".lyric-line:not(.lyric-gap)"))
-      .map(el => el.textContent.trim())
-      .filter(Boolean);
+  /* ---------- Copiar letra ---------- */
 
-    if (!lines.length) {
+  function collectLyricsText() {
+    if (!container || !container.isConnected) return "";
+
+    const output = [];
+
+    container.querySelectorAll(".lyric-line").forEach(element => {
+      if (element.classList.contains("lyric-gap")) {
+        if (output.length && output[output.length - 1] !== "") output.push("");
+        return;
+      }
+
+      const text = (element.textContent || "").replace(/\s+/g, " ").trim();
+      if (text) output.push(text);
+    });
+
+    while (output.length && output[output.length - 1] === "") output.pop();
+
+    return output.join("\n");
+  }
+
+  function legacyCopy(text) {
+    const active = document.activeElement;
+    const area = createElement("textarea");
+
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.setAttribute("aria-hidden", "true");
+    area.style.cssText =
+      "position:fixed;top:0;left:0;opacity:0;pointer-events:none;";
+
+    document.body.appendChild(area);
+    area.select();
+
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch {}
+
+    area.remove();
+
+    if (active && typeof active.focus === "function") {
+      active.focus({ preventScroll: true });
+    }
+
+    return copied;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {}
+    }
+
+    return legacyCopy(text);
+  }
+
+  async function copyVisibleLyrics() {
+    const text = collectLyricsText();
+
+    if (!text) {
       announce("No hay letra para copiar.");
       return;
     }
 
-    try {
-      await navigator.clipboard?.writeText(lines.join("\n"));
-      announce("Letra copiada al portapapeles.");
-    } catch {
-      announce("No se pudo copiar la letra.");
-    }
+    const copied = await copyText(text);
+    announce(copied ? "Letra copiada al portapapeles." : "No se pudo copiar la letra.");
   }
 
   function createDataSection() {
-    const section = createSection("PREFERENCIAS Y LETRA");
+    const section = createSection("PREFERENCIAS Y LETRA", "lyricsStudio-data-label");
     const actions = createElement("div", "studio-data-actions");
+    const signal = eventController.signal;
 
     const copyButton = createElement("button", "studio-reset-secondary", "Copiar letra");
     copyButton.type = "button";
-    copyButton.addEventListener("click", copyVisibleLyrics, { signal: eventController.signal });
+    copyButton.addEventListener("click", copyVisibleLyrics, { signal });
 
     const exportButton = createElement("button", "studio-reset-secondary", "Exportar ajustes");
     exportButton.type = "button";
-    exportButton.addEventListener("click", exportSettings, { signal: eventController.signal });
+    exportButton.addEventListener("click", exportSettings, { signal });
 
     const importButton = createElement("button", "studio-reset-secondary", "Importar ajustes");
     importButton.type = "button";
-    importButton.addEventListener("click", () => importInput?.click(), { signal: eventController.signal });
+    importButton.addEventListener("click", () => importInput?.click(), { signal });
 
     importInput = createElement("input");
     importInput.type = "file";
     importInput.accept = "application/json,.json";
     importInput.hidden = true;
-    importInput.addEventListener("change", handleImportFile, { signal: eventController.signal });
+    importInput.tabIndex = -1;
+    importInput.setAttribute("aria-hidden", "true");
+    importInput.addEventListener("change", handleImportFile, { signal });
 
     actions.appendChild(copyButton);
     actions.appendChild(exportButton);
@@ -502,11 +739,18 @@
     return section;
   }
 
+  function setPanelHidden(hidden) {
+    if (!panel) return;
+    panel.setAttribute("aria-hidden", hidden ? "true" : "false");
+    /* inert saca del orden de tabulación todo el contenido oculto */
+    panel.toggleAttribute("inert", hidden);
+  }
+
   function createInterface() {
     trigger = document.getElementById("lyricsStudioTrigger");
 
     if (!trigger) {
-      trigger = createElement("button", "lyrics-studio-trigger", "Aa  Lyrics Studio");
+      trigger = createElement("button", "lyrics-studio-trigger", "Aa Lyrics Studio");
       trigger.id = "lyricsStudioTrigger";
       trigger.type = "button";
       trigger.setAttribute("aria-label", "Abrir configuración de letras");
@@ -514,13 +758,11 @@
       createdTrigger = true;
     }
 
-    originalTriggerAttributes = {
-      expanded: trigger.getAttribute("aria-expanded"),
-      controls: trigger.getAttribute("aria-controls")
-    };
+    originalTriggerAttributes = snapshotAttributes(trigger, TRIGGER_ATTRIBUTES);
 
     trigger.setAttribute("aria-expanded", "false");
     trigger.setAttribute("aria-controls", "lyricsStudio");
+    trigger.setAttribute("aria-haspopup", "dialog");
 
     panel = document.getElementById("lyricsStudio");
 
@@ -531,16 +773,21 @@
       createdPanel = true;
     } else {
       originalPanelChildren = Array.from(panel.childNodes).map(node => node.cloneNode(true));
+      originalPanelAttributes = snapshotAttributes(panel, PANEL_ATTRIBUTES);
     }
 
     panel.dataset.studioVersion = "4";
-    panel.setAttribute("aria-label", "Configuración de letras");
-    panel.setAttribute("aria-hidden", "true");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "false");
+    panel.setAttribute("aria-labelledby", "lyricsStudioHeading");
+    panel.removeAttribute("aria-label");
     panel.setAttribute("tabindex", "-1");
+    setPanelHidden(true);
     panel.replaceChildren();
 
     const header = createElement("div", "studio-header");
     const heading = createElement("h2", "studio-heading", "Lyrics Studio");
+    heading.id = "lyricsStudioHeading";
 
     const closeButton = createElement("button", "studio-close", "×");
     closeButton.type = "button";
@@ -576,6 +823,7 @@
     if (key === "size") return setSize(value);
     if (key === "autoScroll") return setAutoScroll(value);
     if (!isValidOption(key, value)) return false;
+    if (settings[key] === value) return true;
 
     settings[key] = value;
     applySettings();
@@ -584,10 +832,10 @@
   }
 
   function setSize(value, persist = true) {
-    const size = Number(value);
-    if (!Number.isFinite(size)) return false;
+    const parsed = toFiniteNumber(value);
+    if (parsed === null) return false;
 
-    settings.size = clamp(Math.round(size), MIN_SIZE, MAX_SIZE);
+    settings.size = clamp(Math.round(parsed), MIN_SIZE, MAX_SIZE);
     applySettings();
     if (persist) saveSettings();
     return true;
@@ -595,6 +843,7 @@
 
   function setAutoScroll(value) {
     if (typeof value !== "boolean") return false;
+    if (settings.autoScroll === value) return true;
 
     settings.autoScroll = value;
     applySettings();
@@ -602,25 +851,36 @@
     return true;
   }
 
+  function emitChange() {
+    const snapshot = JSON.stringify(settings);
+    if (snapshot === lastEmitted) return;
+    lastEmitted = snapshot;
+
+    try {
+      document.dispatchEvent(
+        new CustomEvent(CHANGE_EVENT, { detail: { ...settings } })
+      );
+    } catch {}
+  }
+
   function applySettings() {
-    if (!container || !isConnected(container)) return;
+    if (container && container.isConnected) {
+      container.dataset.lyricsStyle = settings.style;
+      container.dataset.lyricsMotion = settings.motion;
+      container.dataset.lyricsAlignment = settings.alignment;
+      container.dataset.lyricsColor = settings.activeColor;
+      container.dataset.lyricsAutoscroll = settings.autoScroll ? "true" : "false";
+      container.style.setProperty("--lyrics-size", `${settings.size}px`);
 
-    container.dataset.lyricsStyle = settings.style;
-    container.dataset.lyricsMotion = settings.motion;
-    container.dataset.lyricsAlignment = settings.alignment;
-    container.dataset.lyricsColor = settings.activeColor;
-    container.style.setProperty("--lyrics-size", `${settings.size}px`);
+      container.dataset.reducedMotion = reducedMotionQuery?.matches ? "true" : "false";
+      container.dataset.highContrast = highContrastQuery?.matches ? "true" : "false";
+    }
 
-    container.dataset.reducedMotion = reducedMotionQuery?.matches ? "true" : "false";
-    container.dataset.highContrast = highContrastQuery?.matches ? "true" : "false";
+    if (refs.sizeValue) refs.sizeValue.textContent = `${settings.size}px`;
 
-    const sizeValue = document.getElementById("lyricsStudioSizeValue");
-    const range = document.getElementById("lyricsStudioSize");
-
-    if (sizeValue) sizeValue.textContent = `${settings.size}px`;
-    if (range) {
-      range.value = String(settings.size);
-      range.setAttribute("aria-valuenow", String(settings.size));
+    if (refs.range) {
+      refs.range.value = String(settings.size);
+      refs.range.setAttribute("aria-valuetext", `${settings.size} píxeles`);
     }
 
     panel?.querySelectorAll("[data-setting]").forEach(button => {
@@ -629,23 +889,22 @@
       button.setAttribute("aria-pressed", String(selected));
     });
 
-    const toggleEl = document.getElementById("lyricsStudioAutoScroll");
-    if (toggleEl) {
-      toggleEl.setAttribute("aria-pressed", String(settings.autoScroll));
-      toggleEl.dataset.enabled = settings.autoScroll ? "true" : "false";
+    if (refs.autoScroll) {
+      refs.autoScroll.setAttribute("aria-pressed", String(settings.autoScroll));
+      refs.autoScroll.dataset.enabled = settings.autoScroll ? "true" : "false";
     }
 
-    const preview = document.getElementById("lyricsStudioPreview");
-    if (preview) {
-      preview.dataset.lyricsStyle = settings.style;
-      preview.dataset.lyricsMotion = settings.motion;
-      preview.dataset.lyricsAlignment = settings.alignment;
-      preview.dataset.lyricsColor = settings.activeColor;
-      preview.style.setProperty("--lyrics-size", `${settings.size}px`);
+    if (refs.preview) {
+      refs.preview.dataset.lyricsStyle = settings.style;
+      refs.preview.dataset.lyricsMotion = settings.motion;
+      refs.preview.dataset.lyricsAlignment = settings.alignment;
+      refs.preview.dataset.lyricsColor = settings.activeColor;
+      refs.preview.style.setProperty("--lyrics-size", `${settings.size}px`);
     }
 
     refreshOffsetDisplay();
     refreshStatus();
+    emitChange();
   }
 
   /* =======================================================
@@ -653,23 +912,17 @@
   ======================================================= */
 
   function detectLyricsState() {
-    if (!container || !isConnected(container)) return "empty";
+    if (!container || !container.isConnected) return "empty";
 
     if (container.dataset.lyricsType === "instrumental") {
       return "instrumental";
     }
 
-    const title = (
-      document.getElementById("lyricsTitle")?.textContent || ""
-    ).trim().toLowerCase();
+    const title = normalizeText(
+      document.getElementById("lyricsTitle")?.textContent
+    ).trim();
 
-    const errorText = (container.textContent || "").toLowerCase();
-
-    if (
-      title.includes("buscando") ||
-      title.includes("cargando") ||
-      title.includes("obteniendo")
-    ) {
+    if (LOADING_HINTS.some(hint => title.includes(hint))) {
       return "loading";
     }
 
@@ -677,20 +930,23 @@
       return "instrumental";
     }
 
-    if (
-      title.includes("error") ||
-      errorText.includes("no se pudo cargar la letra")
-    ) {
+    if (title.includes("error")) {
       return "error";
     }
 
     const lines = container.querySelectorAll(".lyric-line");
+
+    /* Solo se busca texto de error cuando casi no hay líneas,
+       para no recorrer una letra completa en cada cambio */
+    if (lines.length <= 2) {
+      const text = normalizeText(container.textContent);
+      if (ERROR_HINTS.some(hint => text.includes(hint))) return "error";
+    }
+
     if (!lines.length) return "empty";
 
-    for (const line of lines) {
-      if (line.hasAttribute("data-time") || line.hasAttribute("data-index")) {
-        return "synced";
-      }
+    if (container.querySelector(".lyric-line[data-time], .lyric-line[data-index]")) {
+      return "synced";
     }
 
     return "plain";
@@ -699,7 +955,21 @@
   function refreshStatus() {
     if (!statusElement) return;
 
+    if (container && !container.isConnected) ensureContainer();
+
     const state = detectLyricsState();
+
+    if (container && container.isConnected) {
+      if (container.dataset.lyricsState !== state) {
+        container.dataset.lyricsState = state;
+      }
+    }
+
+    refreshOffsetDisplay();
+
+    /* No pisa un mensaje de accesibilidad que aún se está mostrando */
+    if (announceHold) return;
+
     let text = LABELS[state] || LABELS.empty;
 
     const source = container?.dataset?.lyricsSource;
@@ -710,21 +980,16 @@
       if (introOffset > 0) text += ` (Intro +${Math.round(introOffset)}s)`;
     }
 
-    statusElement.textContent = text;
+    /* Evita reescribir el mismo texto y que un lector lo repita */
+    if (statusElement.textContent !== text) {
+      statusElement.textContent = text;
+    }
+
     statusElement.classList.toggle("is-synced", state === "synced");
     statusElement.classList.toggle("is-plain", state === "plain");
     statusElement.classList.toggle("is-loading", state === "loading");
     statusElement.classList.toggle("is-error", state === "error");
     statusElement.dataset.state = state;
-
-    if (container && isConnected(container)) {
-      container.dataset.lyricsState = state;
-      if (!container.dataset.lyricsType) {
-        container.dataset.lyricsType = state;
-      }
-    }
-
-    refreshOffsetDisplay();
   }
 
   /* =======================================================
@@ -743,21 +1008,25 @@
   function watchLyrics() {
     destroyObserver();
 
-    if (!container || !isConnected(container)) return;
+    if (!container || !container.isConnected) return;
     if (!("MutationObserver" in window)) return;
 
-    observer = new MutationObserver(() => {
-      scheduleStatusRefresh();
-    });
+    observer = new MutationObserver(scheduleStatusRefresh);
 
     observer.observe(container, {
       childList: true,
       subtree: true,
-      characterData: true
+      characterData: true,
+      attributes: true,
+      attributeFilter: [
+        "data-lyrics-type",
+        "data-lyrics-source",
+        "data-lyrics-intro-offset"
+      ]
     });
 
     const title = document.getElementById("lyricsTitle");
-    if (title) {
+    if (title && !container.contains(title)) {
       observer.observe(title, {
         childList: true,
         subtree: true,
@@ -776,6 +1045,58 @@
     }
   }
 
+  /* ---------- Contenedor reemplazado o aún inexistente ---------- */
+
+  function adoptContainer(element) {
+    container = element;
+    originalContainerAttributes = snapshotAttributes(element, CONTAINER_ATTRIBUTES);
+    originalContainerSize = element.style.getPropertyValue("--lyrics-size");
+  }
+
+  function ensureContainer() {
+    if (destroyed) return false;
+    if (container && container.isConnected) return true;
+
+    const fresh = document.getElementById("lyricsContainer");
+    if (!fresh) return false;
+
+    adoptContainer(fresh);
+    watchLyrics();
+    applySettings();
+    return true;
+  }
+
+  function startWaiting() {
+    if (waitObserver || !("MutationObserver" in window)) return;
+
+    waitObserver = new MutationObserver(() => {
+      if (waitFrame) return;
+
+      waitFrame = requestAnimationFrame(() => {
+        waitFrame = 0;
+        if (document.getElementById("lyricsContainer")) {
+          stopWaiting();
+          initialize();
+        }
+      });
+    });
+
+    waitObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true
+    });
+  }
+
+  function stopWaiting() {
+    waitObserver?.disconnect();
+    waitObserver = null;
+
+    if (waitFrame) {
+      cancelAnimationFrame(waitFrame);
+      waitFrame = 0;
+    }
+  }
+
   /* =======================================================
      10. PANEL Y NAVEGACIÓN
   ======================================================= */
@@ -785,22 +1106,24 @@
       !panel ||
       !trigger ||
       destroyed ||
-      !isConnected(panel) ||
-      !isConnected(trigger)
+      !panel.isConnected ||
+      !trigger.isConnected
     ) {
       return false;
     }
 
     if (panel.classList.contains("is-open")) return true;
 
+    ensureContainer();
+
     previousFocus = document.activeElement;
     panel.classList.add("is-open");
-    panel.setAttribute("aria-hidden", "false");
+    setPanelHidden(false);
     trigger.setAttribute("aria-expanded", "true");
 
     const closeButton = panel.querySelector(".studio-close");
-    if (closeButton) closeButton.focus();
-    else panel.focus();
+    if (closeButton) closeButton.focus({ preventScroll: true });
+    else panel.focus({ preventScroll: true });
 
     refreshStatus();
     return true;
@@ -810,19 +1133,25 @@
     if (!panel || !trigger) return false;
     if (!panel.classList.contains("is-open")) return true;
 
+    /* Solo se devuelve el foco si el usuario seguía dentro del panel */
+    const active = document.activeElement;
+    const hadFocus =
+      !active || active === document.body || panel.contains(active);
+
     panel.classList.remove("is-open");
-    panel.setAttribute("aria-hidden", "true");
+    setPanelHidden(true);
     trigger.setAttribute("aria-expanded", "false");
 
-    if (
-      restoreFocus &&
-      previousFocus &&
-      isConnected(previousFocus) &&
-      typeof previousFocus.focus === "function"
-    ) {
-      previousFocus.focus();
-    } else if (restoreFocus && isConnected(trigger)) {
-      trigger.focus();
+    if (restoreFocus && hadFocus) {
+      if (
+        previousFocus &&
+        previousFocus.isConnected &&
+        typeof previousFocus.focus === "function"
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      } else if (trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
     }
 
     previousFocus = null;
@@ -840,6 +1169,7 @@
 
   function handleKeydown(event) {
     if (!panel?.classList.contains("is-open")) return;
+    if (event.defaultPrevented || event.isComposing) return;
 
     if (event.key === "Escape") {
       event.preventDefault();
@@ -857,45 +1187,44 @@
     close(false);
   }
 
-  function setupEvents() {
-    if (!trigger || !panel) return;
+  function handleVisibilityChange() {
+    if (document.visibilityState === "hidden") {
+      flushSave();
+    } else {
+      ensureContainer();
+      refreshStatus();
+    }
+  }
 
-    eventController?.abort();
-    eventController = new AbortController();
+  function setupEvents() {
+    if (!trigger || !panel || !eventController) return;
+
     const signal = eventController.signal;
 
-    // Conexión de los botones de Estilo, Movimiento, Alineación y Color activo
+    /* Botones de Estilo, Movimiento, Alineación y Color activo */
     panel.addEventListener(
       "click",
       event => {
         const target = event.target;
         if (!(target instanceof Element)) return;
+
         const optionButton = target.closest("[data-setting][data-value]");
-        if (!optionButton) return;
+        if (!optionButton || !panel.contains(optionButton)) return;
+
         updateSetting(optionButton.dataset.setting, optionButton.dataset.value);
       },
       { signal }
     );
 
-    trigger.addEventListener("click", toggle, { signal });
+    trigger.addEventListener("click", () => toggle(), { signal });
     document.addEventListener("keydown", handleKeydown, { signal });
     document.addEventListener("pointerdown", handlePointerDown, { signal });
+    document.addEventListener("visibilitychange", handleVisibilityChange, { signal });
     window.addEventListener("storage", handleStorageChange, { signal });
-    window.addEventListener(
-      "pagehide",
-      () => {
-        if (saveTimeout) saveSettings(true);
-      },
-      { signal }
-    );
+    window.addEventListener("pagehide", flushSave, { signal });
 
-    if (reducedMotionQuery?.addEventListener) {
-      reducedMotionQuery.addEventListener("change", () => applySettings(), { signal });
-    }
-
-    if (highContrastQuery?.addEventListener) {
-      highContrastQuery.addEventListener("change", () => applySettings(), { signal });
-    }
+    listenMedia(reducedMotionQuery, () => applySettings(), signal);
+    listenMedia(highContrastQuery, () => applySettings(), signal);
   }
 
   /* =======================================================
@@ -937,17 +1266,19 @@
         settings: { ...settings }
       };
 
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json"
+      });
       const url = URL.createObjectURL(blob);
       const link = createElement("a");
       link.href = url;
-      link.download = "shunel-lyrics-settings.json";
+      link.download = `shunel-lyrics-settings-${payload.exportedAt.slice(0, 10)}.json`;
 
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
       announce("Preferencias exportadas.");
       return true;
     } catch (error) {
@@ -961,34 +1292,49 @@
      14. IMPORTAR PREFERENCIAS
   ======================================================= */
 
+  function applyImportedData(data) {
+    let parsed = data;
+
+    if (typeof parsed === "string") {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        return false;
+      }
+    }
+
+    if (!isPlainObject(parsed)) return false;
+
+    const source = extractSource(parsed);
+
+    /* Un JSON sin ningún ajuste reconocible no debe borrar lo actual */
+    if (!isPlainObject(source) || countValidKeys(source) === 0) return false;
+
+    settings = validateSettings(source, settings);
+    applySettings();
+    saveSettings(true);
+    return true;
+  }
+
   async function handleImportFile(event) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
 
-    const MAX_FILE_SIZE = 64 * 1024;
-    if (file.size > MAX_FILE_SIZE) {
+    if (file.size > MAX_IMPORT_BYTES) {
       announce("El archivo de preferencias es demasiado grande.");
       return;
     }
 
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
+      const imported = applyImportedData(text);
 
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Formato inválido.");
-      }
-
-      const source =
-        parsed.settings && typeof parsed.settings === "object"
-          ? parsed.settings
-          : parsed;
-
-      settings = validateSettings(source);
-      applySettings();
-      saveSettings(true);
-      announce("Preferencias importadas correctamente.");
+      announce(
+        imported
+          ? "Preferencias importadas correctamente."
+          : "El archivo no contiene ajustes válidos."
+      );
     } catch (error) {
       console.warn("[Lyrics Studio] Archivo de preferencias inválido.", error);
       announce("No se pudo importar el archivo.");
@@ -996,18 +1342,9 @@
   }
 
   function importSettings(data) {
-    if (!data || typeof data !== "object") return false;
-
-    const source =
-      data.settings && typeof data.settings === "object"
-        ? data.settings
-        : data;
-
-    settings = validateSettings(source);
-    applySettings();
-    saveSettings(true);
-    announce("Preferencias importadas correctamente.");
-    return true;
+    const imported = applyImportedData(data);
+    if (imported) announce("Preferencias importadas correctamente.");
+    return imported;
   }
 
   /* =======================================================
@@ -1016,76 +1353,70 @@
 
   function announce(message) {
     if (!statusElement) return;
+
+    if (announceTimer) clearTimeout(announceTimer);
+
+    announceHold = true;
     statusElement.textContent = message;
     statusElement.dataset.state = "info";
+    statusElement.classList.remove("is-synced", "is-plain", "is-loading", "is-error");
+
+    announceTimer = setTimeout(() => {
+      announceTimer = null;
+      announceHold = false;
+      refreshStatus();
+    }, ANNOUNCE_HOLD);
   }
 
   /* =======================================================
-     16. RESTAURACIÓN DEL DOM
+     16. LIMPIEZA Y DESTRUCCIÓN
   ======================================================= */
 
-  function restoreOriginalAttributes() {
-    if (container && originalContainerAttributes) {
-      Object.entries(originalContainerAttributes).forEach(([key, value]) => {
-        if (value === null) container.removeAttribute(key);
-        else container.setAttribute(key, value);
-      });
-
-      if (originalContainerSize === "") {
-        container.style.removeProperty("--lyrics-size");
-      } else if (originalContainerSize !== null) {
-        container.style.setProperty("--lyrics-size", originalContainerSize);
-      }
-    }
-
-    if (trigger && originalTriggerAttributes) {
-      if (originalTriggerAttributes.expanded === null) trigger.removeAttribute("aria-expanded");
-      else trigger.setAttribute("aria-expanded", originalTriggerAttributes.expanded);
-
-      if (originalTriggerAttributes.controls === null) trigger.removeAttribute("aria-controls");
-      else trigger.setAttribute("aria-controls", originalTriggerAttributes.controls);
-    }
-  }
-
-  /* =======================================================
-     17. DESTRUCCIÓN COMPLETA
-  ======================================================= */
-
-  function destroy() {
-    if (destroyed) return;
-
+  function teardown() {
+    flushSave();
     close(false);
     destroyObserver();
+    stopWaiting();
+
+    if (announceTimer) {
+      clearTimeout(announceTimer);
+      announceTimer = null;
+    }
+    announceHold = false;
 
     eventController?.abort();
     eventController = null;
 
-    if (saveTimeout) {
-      clearTimeout(saveTimeout);
-      saveTimeout = null;
-    }
+    mediaCleanups.splice(0).forEach(cleanup => {
+      try {
+        cleanup();
+      } catch {}
+    });
 
-    restoreOriginalAttributes();
-
-    if (createdPanel && panel) {
-      panel.remove();
-    } else if (panel && originalPanelChildren) {
-      panel.replaceChildren(...originalPanelChildren.map(node => node.cloneNode(true)));
-      panel.removeAttribute("data-studio-version");
-      panel.removeAttribute("aria-hidden");
-      panel.removeAttribute("aria-label");
-      panel.removeAttribute("tabindex");
-      panel.classList.remove("is-open");
-    }
-
-    if (createdTrigger && trigger) {
-      trigger.remove();
-    }
-
+    /* Restaura el contenedor tal como estaba */
     if (container) {
-      delete container.dataset.reducedMotion;
-      delete container.dataset.highContrast;
-      delete container.dataset.lyricsState;
+      restoreAttributes(container, originalContainerAttributes);
+
+      if (originalContainerSize) {
+        container.style.setProperty("--lyrics-size", originalContainerSize);
+      } else {
+        container.style.removeProperty("--lyrics-size");
+      }
+    }
+
+    if (trigger) {
+      if (createdTrigger) trigger.remove();
+      else restoreAttributes(trigger, originalTriggerAttributes);
+    }
+
+    if (panel) {
+      if (createdPanel) {
+        panel.remove();
+      } else if (originalPanelChildren) {
+        panel.replaceChildren(...originalPanelChildren.map(node => node.cloneNode(true)));
+        panel.classList.remove("is-open");
+        restoreAttributes(panel, originalPanelAttributes);
+      }
     }
 
     container = null;
@@ -1095,34 +1426,51 @@
     offsetValueElement = null;
     importInput = null;
 
+    Object.keys(refs).forEach(key => {
+      refs[key] = null;
+    });
+
+    originalPanelChildren = null;
+    originalPanelAttributes = null;
+    originalTriggerAttributes = null;
+    originalContainerAttributes = null;
+    originalContainerSize = null;
+    previousFocus = null;
+
     createdPanel = false;
     createdTrigger = false;
 
+    reducedMotionQuery = null;
+    highContrastQuery = null;
+
+    lastEmitted = "";
     initialized = false;
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    teardown();
     destroyed = true;
   }
 
   /* =======================================================
-     18. INICIALIZACIÓN
+     17. INICIALIZACIÓN
   ======================================================= */
 
   function initialize() {
     if (initialized || destroyed) return;
 
     const lyricsContainer = document.getElementById("lyricsContainer");
-    if (!lyricsContainer) return;
 
-    container = lyricsContainer;
+    /* Si el contenedor se crea más tarde, se espera sin bloquear */
+    if (!lyricsContainer) {
+      startWaiting();
+      return;
+    }
 
-    originalContainerAttributes = {
-      "data-lyrics-style": container.getAttribute("data-lyrics-style"),
-      "data-lyrics-motion": container.getAttribute("data-lyrics-motion"),
-      "data-lyrics-alignment": container.getAttribute("data-lyrics-alignment"),
-      "data-lyrics-color": container.getAttribute("data-lyrics-color"),
-      "data-lyrics-type": container.getAttribute("data-lyrics-type")
-    };
+    stopWaiting();
+    adoptContainer(lyricsContainer);
 
-    originalContainerSize = container.style.getPropertyValue("--lyrics-size");
     reducedMotionQuery = safeMediaQuery("(prefers-reduced-motion: reduce)");
     highContrastQuery = safeMediaQuery("(prefers-contrast: more)");
 
@@ -1137,17 +1485,20 @@
       watchLyrics();
       initialized = true;
       applySettings();
-      refreshStatus();
     } catch (error) {
       console.error("[Lyrics Studio] Error al inicializar.", error);
-      eventController?.abort();
-      destroyObserver();
-      initialized = false;
+      teardown();
     }
   }
 
+  function init() {
+    destroyed = false;
+    initialize();
+    return isInitialized();
+  }
+
   /* =======================================================
-     19. API PÚBLICA
+     18. API PÚBLICA
   ======================================================= */
 
   function getSettings() {
@@ -1166,7 +1517,9 @@
       activeColor: OPTIONS.activeColor.map(option => [...option]),
       defaults: { ...DEFAULTS },
       minSize: MIN_SIZE,
-      maxSize: MAX_SIZE
+      maxSize: MAX_SIZE,
+      minOffset: MIN_OFFSET,
+      maxOffset: MAX_OFFSET
     };
   }
 
@@ -1175,10 +1528,13 @@
   }
 
   /* =======================================================
-     20. COMPATIBILIDAD CON SHUNEL
+     19. COMPATIBILIDAD CON SHUNEL
   ======================================================= */
 
   window.ShunelLyricsStudio = {
+    version: VERSION,
+    changeEvent: CHANGE_EVENT,
+    init,
     getSettings,
     getLyricsState,
     open,
@@ -1204,7 +1560,7 @@
   };
 
   /* =======================================================
-     21. ARRANQUE AUTOMÁTICO
+     20. ARRANQUE AUTOMÁTICO
   ======================================================= */
 
   if (document.readyState === "loading") {

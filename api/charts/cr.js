@@ -1,63 +1,78 @@
 
 /*
- * SHUNEL — API: Spotify Daily Top 50 Costa Rica
+ * ============================================================================
+ * SHUNEL — COSTA RICA CHARTS API v4.0
+ * ============================================================================
  *
- * Version: 3.0.0
  * Endpoint: GET /api/charts/cr
  * Source: https://kworb.net/spotify/country/cr_daily.html
  *
  * Runtime: Vercel Node.js
- * Dependencies: None (Node.js native APIs)
+ * Dependencies: Node.js native APIs
  *
  * Features:
- * - Strict Top 50 validation
- * - HTML parsing and data normalization
- * - Bounded response streaming
- * - Independent request timeouts
- * - Intelligent retries with exponential backoff
- * - Correct ETag and If-None-Match handling
- * - GET and HEAD support
- * - Query validation
+ * - Spotify Costa Rica Daily Top 50
+ * - HTML extraction with artist/title separation
+ * - Strict rank and data validation
+ * - Partial chart recovery
+ * - Duplicate detection without destructive deduplication
+ * - Bounded in-memory cache
+ * - Stale-if-error fallback
+ * - Concurrent request deduplication
+ * - Complete request timeout, including body reading
+ * - Retry with exponential backoff and jitter
+ * - Retry-After support
+ * - HTML response size protection
+ * - JSON response validation
  * - Unicode-insensitive search
- * - Consistent JSON response contract
+ * - GET and HEAD support
+ * - ETag / If-None-Match
+ * - Compatible response structure
+ *
+ * IMPORTANT:
+ * In-memory cache is instance-local. Vercel does not guarantee
+ * persistence between serverless invocations.
+ *
+ * ============================================================================
  */
 
 import { createHash } from "node:crypto";
 
-// ============================================================
+// ============================================================================
 // CONFIGURATION
-// ============================================================
+// ============================================================================
 
 const CONFIG = Object.freeze({
   source: "https://kworb.net/spotify/country/cr_daily.html",
 
   chartId: "spotify-daily-cr",
-  parserVersion: "3.0.0",
+  parserVersion: "4.0.0",
 
   expectedTracks: 50,
 
+  // A partial ranking is accepted only when it has enough valid entries.
+  minValidTracks: 30,
+
+  // Upstream request limits.
   requestTimeoutMs: 10000,
   maxHtmlBytes: 5 * 1024 * 1024,
 
+  // Retry configuration.
   maxAttempts: 3,
   retryBaseDelayMs: 350,
   maxRetryDelayMs: 2000,
 
-  maxQueryLength: 100,
-  minValidTracks: 50,
+  // In-memory cache.
+  cacheTtlMs: 10 * 60 * 1000,
+  staleIfErrorMs: 6 * 60 * 60 * 1000,
 
+  // Query validation.
+  maxQueryLength: 100,
+
+  // HTTP caching.
   cacheControl:
     "public, max-age=300, s-maxage=1800, stale-while-revalidate=86400"
 });
-
-const BLOCK_PATTERNS = [
-  /cf-browser-verification/i,
-  /challenge-platform/i,
-  /attention required!\s*\|\s*cloudflare/i,
-  /captcha/i,
-  /access denied/i,
-  /just a moment\.\.\./i
-];
 
 const TEMPORARY_HTTP_STATUSES = new Set([
   408,
@@ -69,6 +84,15 @@ const TEMPORARY_HTTP_STATUSES = new Set([
   504
 ]);
 
+const BLOCK_PATTERNS = [
+  /cf-browser-verification/i,
+  /challenge-platform/i,
+  /attention required!\s*\|\s*cloudflare/i,
+  /captcha/i,
+  /access denied/i,
+  /just a moment\.\.\./i
+];
+
 const HTML_ENTITIES = Object.freeze({
   nbsp: " ",
   amp: "&",
@@ -76,6 +100,7 @@ const HTML_ENTITIES = Object.freeze({
   apos: "'",
   lt: "<",
   gt: ">",
+
   eacute: "é",
   Eacute: "É",
   aacute: "á",
@@ -86,15 +111,44 @@ const HTML_ENTITIES = Object.freeze({
   Oacute: "Ó",
   uacute: "ú",
   Uacute: "Ú",
+
   ntilde: "ñ",
   Ntilde: "Ñ",
   ccedil: "ç",
-  Ccedil: "Ç"
+  Ccedil: "Ç",
+
+  rsquo: "'",
+  lsquo: "'",
+  rdquo: '"',
+  ldquo: '"',
+
+  bull: "•",
+  middot: "·"
 });
 
-// ============================================================
+// ============================================================================
+// CACHE STATE
+// ============================================================================
+
+/*
+ * One chart per serverless instance.
+ *
+ * Keeping only one snapshot prevents unbounded cache growth.
+ *
+ * cacheEntry:
+ * {
+ *   snapshot,
+ *   fetchedAt,
+ *   expiresAt
+ * }
+ */
+
+let cacheEntry = null;
+let inFlightRequest = null;
+
+// ============================================================================
 // CUSTOM ERRORS
-// ============================================================
+// ============================================================================
 
 class ChartError extends Error {
   constructor(message, code, status = 502) {
@@ -114,15 +168,15 @@ function createTimeoutError() {
   );
 }
 
-// ============================================================
+// ============================================================================
 // TEXT NORMALIZATION
-// ============================================================
+// ============================================================================
 
 function decodeEntities(value) {
   return String(value ?? "").replace(
     /&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi,
     (entity, code) => {
-      if (code.startsWith("#x") || code.startsWith("#X")) {
+      if (/^#x/i.test(code)) {
         const number = parseInt(code.slice(2), 16);
 
         if (
@@ -156,7 +210,7 @@ function decodeEntities(value) {
 }
 
 function normalizeText(value) {
-  return decodeEntities(String(value ?? ""))
+  return decodeEntities(value)
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, "-")
@@ -171,6 +225,7 @@ function stripTags(value) {
       .replace(/<!--[\s\S]*?-->/g, " ")
       .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
       .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ")
+      .replace(/<br\s*\/?>/gi, " ")
       .replace(/<[^>]*>/g, " ")
   );
 }
@@ -182,9 +237,9 @@ function normalizeSearch(value) {
     .toLocaleLowerCase("es");
 }
 
-// ============================================================
+// ============================================================================
 // HTML EXTRACTION
-// ============================================================
+// ============================================================================
 
 function getCells(rowHtml) {
   const cells = [];
@@ -201,24 +256,43 @@ function getCells(rowHtml) {
 
 function getAnchors(cellHtml) {
   const anchors = [];
-  const regex = /<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi;
+
+  const regex =
+    /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
 
   let match;
 
   while ((match = regex.exec(cellHtml)) !== null) {
-    const text = stripTags(match[1]);
+    const attributes = match[1] || "";
+    const content = match[2] || "";
+
+    const hrefMatch = attributes.match(
+      /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+    );
+
+    const href = normalizeText(
+      hrefMatch?.[1] ??
+      hrefMatch?.[2] ??
+      hrefMatch?.[3] ??
+      ""
+    );
+
+    const text = stripTags(content);
 
     if (text) {
-      anchors.push(text);
+      anchors.push({
+        text,
+        href
+      });
     }
   }
 
   return anchors;
 }
 
-// ============================================================
+// ============================================================================
 // NUMERIC VALIDATION
-// ============================================================
+// ============================================================================
 
 function parseInteger(value) {
   const normalized = normalizeText(value)
@@ -231,7 +305,9 @@ function parseInteger(value) {
 
   const number = Number(normalized);
 
-  return Number.isSafeInteger(number) ? number : null;
+  return Number.isSafeInteger(number)
+    ? number
+    : null;
 }
 
 function parseMovement(value) {
@@ -280,20 +356,66 @@ function parseMovement(value) {
   };
 }
 
-// ============================================================
+// ============================================================================
 // ARTIST AND TITLE EXTRACTION
-// ============================================================
+// ============================================================================
+
+function isArtistLink(href) {
+  return /\/artist\//i.test(href);
+}
+
+function isTrackLink(href) {
+  return /\/track\//i.test(href);
+}
 
 function extractArtistAndTitle(cellHtml) {
-  const plainText = stripTags(cellHtml);
+  const anchors = getAnchors(cellHtml);
 
-  if (!plainText) {
+  /*
+   * Prefer semantic links over text splitting.
+   *
+   * Kworb commonly exposes artist and track links
+   * inside the same chart cell.
+   */
+
+  const artistAnchor = anchors.find(
+    (anchor) => isArtistLink(anchor.href)
+  );
+
+  const titleAnchor = anchors.find(
+    (anchor) => isTrackLink(anchor.href)
+  );
+
+  if (artistAnchor && titleAnchor) {
     return {
-      artist: "",
-      title: ""
+      artist: normalizeText(artistAnchor.text),
+      title: normalizeText(titleAnchor.text)
     };
   }
 
+  /*
+   * Fallback for HTML variations without recognizable
+   * artist/track URL patterns.
+   */
+
+  if (anchors.length >= 2) {
+    const first = normalizeText(anchors[0].text);
+    const last = normalizeText(anchors[anchors.length - 1].text);
+
+    if (first && last && first !== last) {
+      return {
+        artist: first,
+        title: last
+      };
+    }
+  }
+
+  /*
+   * Final fallback: preserve the original separator
+   * convention used by the previous parser.
+   */
+
+  const plainText = stripTags(cellHtml);
   const dashIndex = plainText.indexOf(" - ");
 
   if (dashIndex > 0) {
@@ -313,24 +435,15 @@ function extractArtistAndTitle(cellHtml) {
     }
   }
 
-  const anchors = getAnchors(cellHtml);
-
-  if (anchors.length >= 2) {
-    return {
-      artist: normalizeText(anchors[0]),
-      title: normalizeText(anchors.slice(1).join(" - "))
-    };
-  }
-
   return {
     artist: "",
     title: ""
   };
 }
 
-// ============================================================
+// ============================================================================
 // DATE EXTRACTION
-// ============================================================
+// ============================================================================
 
 function isValidDate(year, month, day) {
   const date = new Date(
@@ -366,21 +479,39 @@ function formatDate(year, month, day) {
 
 function parseDate(html) {
   const patterns = [
-    /Spotify\s+Daily\s+Chart\s*-\s*Costa\s+Rica\s*-\s*(\d{4})\/(\d{2})\/(\d{2})/i,
-    /\b(20\d{2})\/(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\b/,
-    /\b(0[1-9]|[12]\d|3[01])\/(0[1-9]|1[0-2])\/(20\d{2})\b/
+    {
+      regex:
+        /Spotify\s+Daily\s+Chart\s*-\s*Costa\s+Rica\s*-\s*(\d{4})\/(\d{2})\/(\d{2})/i,
+      order: "ymd"
+    },
+    {
+      regex:
+        /\b(20\d{2})\/(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\b/,
+      order: "ymd"
+    },
+    {
+      regex:
+        /\b(0[1-9]|[12]\d|3[01])\/(0[1-9]|1[0-2])\/(20\d{2})\b/,
+      order: "dmy"
+    }
   ];
 
-  for (let index = 0; index < patterns.length; index++) {
-    const match = html.match(patterns[index]);
+  for (const pattern of patterns) {
+    const match = html.match(pattern.regex);
 
     if (!match) {
       continue;
     }
 
-    const year = Number(index === 2 ? match[3] : match[1]);
-    const month = Number(index === 2 ? match[2] : match[2]);
-    const day = Number(index === 2 ? match[1] : match[3]);
+    const year = Number(
+      pattern.order === "ymd" ? match[1] : match[3]
+    );
+
+    const month = Number(match[2]);
+
+    const day = Number(
+      pattern.order === "ymd" ? match[3] : match[1]
+    );
 
     const result = formatDate(year, month, day);
 
@@ -395,16 +526,18 @@ function parseDate(html) {
   };
 }
 
-// ============================================================
+// ============================================================================
 // SOURCE VALIDATION
-// ============================================================
+// ============================================================================
 
 function detectBlockPage(html) {
-  return BLOCK_PATTERNS.some((pattern) => pattern.test(html));
+  return BLOCK_PATTERNS.some(
+    (pattern) => pattern.test(html)
+  );
 }
 
 function validateHtml(html) {
-  if (!html || typeof html !== "string") {
+  if (typeof html !== "string" || !html.trim()) {
     throw new ChartError(
       "La fuente devolvió una respuesta vacía.",
       "EMPTY_RESPONSE"
@@ -427,22 +560,33 @@ function validateHtml(html) {
 
   if (!/<tr\b/i.test(html)) {
     throw new ChartError(
-      "No se encontró ninguna fila en la fuente.",
+      "No se encontraron filas en la fuente.",
       "MISSING_TABLE_ROWS"
+    );
+  }
+
+  if (
+    !/Spotify\s+Daily\s+Chart/i.test(html) &&
+    !/Costa\s+Rica/i.test(html)
+  ) {
+    throw new ChartError(
+      "No se pudo confirmar que la fuente corresponda al ranking esperado.",
+      "WRONG_CHART_SOURCE"
     );
   }
 }
 
-// ============================================================
+// ============================================================================
 // CHART PARSER
-// ============================================================
+// ============================================================================
 
 function parseChart(html) {
   validateHtml(html);
 
   const rowsByRank = new Map();
 
-  const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi;
+  const rowRegex =
+    /<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi;
 
   let match;
 
@@ -453,7 +597,9 @@ function parseChart(html) {
       continue;
     }
 
-    const rank = parseInteger(stripTags(cells[0]));
+    const rank = parseInteger(
+      stripTags(cells[0])
+    );
 
     if (
       rank === null ||
@@ -464,27 +610,43 @@ function parseChart(html) {
       continue;
     }
 
-    const { artist, title } = extractArtistAndTitle(cells[2]);
+    const { artist, title } =
+      extractArtistAndTitle(cells[2]);
+
+    /*
+     * Artist and title are mandatory.
+     * Streams are optional because an incomplete
+     * provider response must not destroy valid tracks.
+     */
 
     if (!artist || !title) {
       continue;
     }
 
-    const streams = parseInteger(stripTags(cells[6]));
+    const streams = parseInteger(
+      stripTags(cells[6])
+    );
 
-    if (streams === null || streams < 0) {
-      continue;
-    }
+    const validStreams =
+      streams !== null && streams >= 0
+        ? streams
+        : null;
 
     const movement = parseMovement(cells[1]);
 
-    const peak = parseInteger(stripTags(cells[3]));
-    const days = parseInteger(stripTags(cells[5]));
+    const peak = parseInteger(
+      stripTags(cells[3])
+    );
+
+    const days = parseInteger(
+      stripTags(cells[5])
+    );
 
     const previousPosition =
       movement.movementType === "new" ||
       movement.movementType === "reentry" ||
-      movement.movementType === "unknown"
+      movement.movementType === "unknown" ||
+      movement.movement === null
         ? null
         : rank + movement.movement;
 
@@ -492,14 +654,25 @@ function parseChart(html) {
       rank,
       artist,
       title,
-      streams,
+      streams: validStreams,
+
       movement: movement.movement,
       movementType: movement.movementType,
-      previousPosition,
+
+      previousPosition:
+        previousPosition !== null &&
+        previousPosition >= 1 &&
+        previousPosition <= 50
+          ? previousPosition
+          : null,
+
       peak:
-        peak !== null && peak >= 1 && peak <= 50
+        peak !== null &&
+        peak >= 1 &&
+        peak <= 50
           ? peak
           : null,
+
       days:
         days !== null && days >= 0
           ? days
@@ -507,39 +680,58 @@ function parseChart(html) {
     });
   }
 
-  const tracks = Array.from(rowsByRank.values())
-    .sort((a, b) => a.rank - b.rank);
+  const tracks = Array.from(
+    rowsByRank.values()
+  ).sort((a, b) => a.rank - b.rank);
+
+  if (tracks.length < CONFIG.minValidTracks) {
+    throw new ChartError(
+      `Ranking insuficiente: ${tracks.length}/${CONFIG.expectedTracks} canciones válidas.`,
+      "INCOMPLETE_CHART"
+    );
+  }
 
   const missingRanks = [];
 
-  for (let rank = 1; rank <= CONFIG.expectedTracks; rank++) {
+  for (
+    let rank = 1;
+    rank <= CONFIG.expectedTracks;
+    rank++
+  ) {
     if (!rowsByRank.has(rank)) {
       missingRanks.push(rank);
     }
   }
 
-  if (tracks.length < CONFIG.minValidTracks) {
-    throw new ChartError(
-      `Ranking incompleto: ${tracks.length}/50 canciones válidas.`,
-      "INCOMPLETE_CHART"
-    );
-  }
-
-  if (missingRanks.length > 0) {
-    throw new ChartError(
-      "El ranking contiene posiciones faltantes.",
-      "MISSING_RANKS"
-    );
-  }
-
   const warnings = [];
 
-  if (tracks.some((track) => track.movementType === "unknown")) {
-    warnings.push("Algunos movimientos no pudieron interpretarse.");
+  if (missingRanks.length > 0) {
+    warnings.push(
+      `Posiciones faltantes: ${missingRanks.join(", ")}.`
+    );
   }
 
+  if (tracks.some((track) => track.streams === null)) {
+    warnings.push(
+      "Algunas canciones no tienen datos de reproducciones."
+    );
+  }
+
+  if (tracks.some((track) => track.movementType === "unknown")) {
+    warnings.push(
+      "Algunos movimientos no pudieron interpretarse."
+    );
+  }
+
+  /*
+   * Duplicates are detected but never automatically removed.
+   *
+   * Two legitimate chart positions can contain the same
+   * normalized artist/title combination.
+   */
+
   const seenSongs = new Set();
-  const duplicateSongs = [];
+  const duplicateRanks = [];
 
   for (const track of tracks) {
     const key = normalizeSearch(
@@ -547,20 +739,21 @@ function parseChart(html) {
     );
 
     if (seenSongs.has(key)) {
-      duplicateSongs.push(track.rank);
+      duplicateRanks.push(track.rank);
     }
 
     seenSongs.add(key);
   }
 
-  if (duplicateSongs.length > 0) {
+  if (duplicateRanks.length > 0) {
     warnings.push(
-      `Posibles canciones duplicadas en puestos: ${duplicateSongs.join(", ")}.`
+      `Posibles canciones duplicadas en puestos: ${duplicateRanks.join(", ")}.`
     );
   }
 
   return {
     tracks,
+
     quality: {
       complete: tracks.length === CONFIG.expectedTracks,
       expectedTracks: CONFIG.expectedTracks,
@@ -571,9 +764,9 @@ function parseChart(html) {
   };
 }
 
-// ============================================================
+// ============================================================================
 // QUERY VALIDATION
-// ============================================================
+// ============================================================================
 
 function getSingleQueryValue(value, name) {
   if (Array.isArray(value)) {
@@ -584,7 +777,10 @@ function getSingleQueryValue(value, name) {
     );
   }
 
-  if (value !== undefined && typeof value !== "string") {
+  if (
+    value !== undefined &&
+    typeof value !== "string"
+  ) {
     throw new ChartError(
       `El parámetro ${name} no es válido.`,
       "INVALID_QUERY",
@@ -596,7 +792,10 @@ function getSingleQueryValue(value, name) {
 }
 
 function validateQuery(query = {}) {
-  const allowedParameters = new Set(["q", "limit"]);
+  const allowedParameters = new Set([
+    "q",
+    "limit"
+  ]);
 
   for (const key of Object.keys(query)) {
     if (!allowedParameters.has(key)) {
@@ -608,8 +807,15 @@ function validateQuery(query = {}) {
     }
   }
 
-  const rawQ = getSingleQueryValue(query.q, "q");
-  const rawLimit = getSingleQueryValue(query.limit, "limit");
+  const rawQ = getSingleQueryValue(
+    query.q,
+    "q"
+  );
+
+  const rawLimit = getSingleQueryValue(
+    query.limit,
+    "limit"
+  );
 
   const q = normalizeText(rawQ || "");
 
@@ -655,30 +861,28 @@ function validateQuery(query = {}) {
 }
 
 function applyQueryFilters(tracks, query) {
-  let result = tracks;
-
-  if (query.normalizedQ) {
-    result = result.filter((track) => {
-      return (
-        normalizeSearch(track.title).includes(query.normalizedQ) ||
-        normalizeSearch(track.artist).includes(query.normalizedQ)
-      );
-    });
+  if (!query.normalizedQ) {
+    return tracks.slice(0, query.limit);
   }
 
-  return result.slice(0, query.limit);
+  const filtered = tracks.filter((track) => {
+    return (
+      normalizeSearch(track.title).includes(query.normalizedQ) ||
+      normalizeSearch(track.artist).includes(query.normalizedQ)
+    );
+  });
+
+  return filtered.slice(0, query.limit);
 }
 
-// ============================================================
+// ============================================================================
 // HTTP ETAG
-// ============================================================
+// ============================================================================
 
 function computeETag(payload) {
-  const hash = createHash("sha256")
+  return `"${createHash("sha256")
     .update(JSON.stringify(payload))
-    .digest("hex");
-
-  return `"${hash}"`;
+    .digest("hex")}"`;
 }
 
 function matchesETag(header, etag) {
@@ -686,26 +890,24 @@ function matchesETag(header, etag) {
     return false;
   }
 
-  const candidates = String(header)
+  return String(header)
     .split(",")
-    .map((value) => value.trim());
+    .some((candidate) => {
+      const value = candidate.trim();
 
-  return candidates.some((candidate) => {
-    if (candidate === "*") {
-      return true;
-    }
+      if (value === "*") {
+        return true;
+      }
 
-    const normalized = candidate.replace(/^W\//i, "");
-
-    return normalized === etag;
-  });
+      return value.replace(/^W\//i, "") === etag;
+    });
 }
 
-// ============================================================
+// ============================================================================
 // HTTP HEADERS
-// ============================================================
+// ============================================================================
 
-function setSuccessHeaders(res, etag, contentLength) {
+function setSuccessHeaders(res, etag, contentLength, cacheStatus) {
   res.setHeader(
     "Content-Type",
     "application/json; charset=utf-8"
@@ -731,10 +933,18 @@ function setSuccessHeaders(res, etag, contentLength) {
     CONFIG.parserVersion
   );
 
+  res.setHeader(
+    "X-Chart-Cache",
+    cacheStatus
+  );
+
   res.setHeader("ETag", etag);
 
   if (contentLength !== undefined) {
-    res.setHeader("Content-Length", String(contentLength));
+    res.setHeader(
+      "Content-Length",
+      String(contentLength)
+    );
   }
 }
 
@@ -771,11 +981,15 @@ function sendError(res, error) {
       ? error.code
       : "SOURCE_ERROR";
 
+  /*
+   * Avoid logging HTML, response bodies, headers,
+   * or potentially sensitive upstream information.
+   */
+
   if (status >= 500) {
     console.error("[Shunel Charts]", {
       code,
-      message: error.message,
-      name: error.name
+      name: error?.name || "Error"
     });
   }
 
@@ -783,27 +997,34 @@ function sendError(res, error) {
 
   const messages = {
     400: error.message,
+    405: "Método no permitido.",
     502: "No se pudo consultar el ranking de Spotify Costa Rica.",
     504: "La fuente del ranking tardó demasiado en responder."
   };
 
   return res.status(status).json({
     ok: false,
-    error: messages[status] || "Error al procesar la solicitud.",
+
+    error:
+      messages[status] ||
+      "Error al procesar la solicitud.",
+
     code
   });
 }
 
-// ============================================================
-// RESPONSE SIZE LIMIT
-// ============================================================
+// ============================================================================
+// RESPONSE SIZE PROTECTION
+// ============================================================================
 
 async function readHtmlWithByteLimit(response, maxBytes) {
   const contentLengthHeader =
     response.headers.get("content-length");
 
   if (contentLengthHeader) {
-    const declaredBytes = Number(contentLengthHeader);
+    const declaredBytes = Number(
+      contentLengthHeader
+    );
 
     if (
       Number.isFinite(declaredBytes) &&
@@ -818,7 +1039,10 @@ async function readHtmlWithByteLimit(response, maxBytes) {
     }
   }
 
-  if (!response.body || typeof response.body.getReader !== "function") {
+  if (
+    !response.body ||
+    typeof response.body.getReader !== "function"
+  ) {
     throw new ChartError(
       "La fuente no permite lectura progresiva.",
       "UNSUPPORTED_RESPONSE_BODY"
@@ -863,20 +1087,24 @@ async function readHtmlWithByteLimit(response, maxBytes) {
     }
 
     return html;
+
   } catch (error) {
     await reader.cancel().catch(() => {});
     throw error;
+
   } finally {
     reader.releaseLock();
   }
 }
 
-// ============================================================
+// ============================================================================
 // RETRY AND TIMEOUT
-// ============================================================
+// ============================================================================
 
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function parseRetryAfter(value) {
@@ -887,7 +1115,10 @@ function parseRetryAfter(value) {
   const seconds = Number(value);
 
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(seconds * 1000, CONFIG.maxRetryDelayMs);
+    return Math.min(
+      seconds * 1000,
+      CONFIG.maxRetryDelayMs
+    );
   }
 
   const date = Date.parse(value);
@@ -910,7 +1141,9 @@ function getRetryDelay(attempt, retryAfter) {
   const exponential =
     CONFIG.retryBaseDelayMs * (2 ** attempt);
 
-  const jitter = Math.floor(Math.random() * 150);
+  const jitter = Math.floor(
+    Math.random() * 150
+  );
 
   return Math.min(
     exponential + jitter,
@@ -923,16 +1156,20 @@ function isRetryable(error) {
     return true;
   }
 
-  if (error instanceof ChartError) {
-    return (
-      error.code === "SOURCE_TIMEOUT" ||
-      error.code === "NETWORK_ERROR" ||
-      error.code === "HTTP_TEMPORARY"
-    );
+  if (!(error instanceof ChartError)) {
+    return true;
   }
 
-  return true;
+  return (
+    error.code === "SOURCE_TIMEOUT" ||
+    error.code === "NETWORK_ERROR" ||
+    error.code === "HTTP_TEMPORARY"
+  );
 }
+
+// ============================================================================
+// UPSTREAM REQUEST
+// ============================================================================
 
 async function fetchChartHtml() {
   let lastError = null;
@@ -944,11 +1181,20 @@ async function fetchChartHtml() {
   ) {
     const controller = new AbortController();
 
+    let timeoutTriggered = false;
+    let retryAfter = null;
+
+    /*
+     * The timeout covers:
+     * - Connection
+     * - Response headers
+     * - Complete HTML body reading
+     */
+
     const timeout = setTimeout(() => {
+      timeoutTriggered = true;
       controller.abort();
     }, CONFIG.requestTimeoutMs);
-
-    let retryAfter = null;
 
     try {
       const response = await fetch(CONFIG.source, {
@@ -956,8 +1202,9 @@ async function fetchChartHtml() {
 
         headers: {
           Accept: "text/html,application/xhtml+xml",
+
           "User-Agent":
-            "Mozilla/5.0 (compatible; ShunelCharts/3.0; +https://shunel.vercel.app)"
+            "Mozilla/5.0 (compatible; ShunelCharts/4.0; +https://shunel.vercel.app)"
         },
 
         signal: controller.signal,
@@ -1008,11 +1255,19 @@ async function fetchChartHtml() {
       );
 
       return html;
-    } catch (error) {
-      lastError = error;
 
-      if (error?.name === "AbortError") {
+    } catch (error) {
+      if (timeoutTriggered || error?.name === "AbortError") {
         lastError = createTimeoutError();
+
+      } else if (error instanceof ChartError) {
+        lastError = error;
+
+      } else {
+        lastError = new ChartError(
+          "No se pudo establecer comunicación con la fuente.",
+          "NETWORK_ERROR"
+        );
       }
 
       if (
@@ -1022,9 +1277,10 @@ async function fetchChartHtml() {
         throw lastError;
       }
 
-      const delay = getRetryDelay(attempt, retryAfter);
+      await sleep(
+        getRetryDelay(attempt, retryAfter)
+      );
 
-      await sleep(delay);
     } finally {
       clearTimeout(timeout);
     }
@@ -1036,16 +1292,145 @@ async function fetchChartHtml() {
   );
 }
 
-// ============================================================
-// RESPONSE GENERATION
-// ============================================================
+// ============================================================================
+// SNAPSHOT GENERATION
+// ============================================================================
 
-function buildResponse(chart, filteredTracks, date) {
+function buildSnapshot(html) {
+  const chart = parseChart(html);
+  const date = parseDate(html);
+
+  return {
+    chart,
+    date
+  };
+}
+
+// ============================================================================
+// CACHE MANAGEMENT
+// ============================================================================
+
+function isCacheFresh(entry, now = Date.now()) {
+  return Boolean(
+    entry &&
+    entry.snapshot &&
+    now < entry.expiresAt
+  );
+}
+
+function isCacheUsableAsStale(entry, now = Date.now()) {
+  if (!entry || !entry.snapshot) {
+    return false;
+  }
+
+  const age = now - entry.fetchedAt;
+
+  return (
+    age >= 0 &&
+    age <= CONFIG.cacheTtlMs + CONFIG.staleIfErrorMs
+  );
+}
+
+function saveCache(snapshot) {
+  const now = Date.now();
+
+  cacheEntry = {
+    snapshot,
+
+    fetchedAt: now,
+
+    expiresAt:
+      now + CONFIG.cacheTtlMs
+  };
+}
+
+function getFreshCache() {
+  return isCacheFresh(cacheEntry)
+    ? cacheEntry
+    : null;
+}
+
+/*
+ * Fetch strategy:
+ *
+ * 1. Fresh cache: return immediately.
+ * 2. Existing request: join its promise.
+ * 3. Expired cache: attempt refresh.
+ * 4. Successful refresh: replace cache.
+ * 5. Failed refresh: use valid stale snapshot.
+ * 6. No valid snapshot: return the actual error.
+ *
+ * This is stale-if-error, not background SWR.
+ * Background work is not guaranteed to survive serverless
+ * invocation termination.
+ */
+
+async function getChartSnapshot() {
+  const fresh = getFreshCache();
+
+  if (fresh) {
+    return {
+      snapshot: fresh.snapshot,
+      cacheStatus: "HIT"
+    };
+  }
+
+  if (inFlightRequest) {
+    return inFlightRequest;
+  }
+
+  const stale = isCacheUsableAsStale(cacheEntry)
+    ? cacheEntry
+    : null;
+
+  inFlightRequest = (async () => {
+    try {
+      const html = await fetchChartHtml();
+
+      const snapshot = buildSnapshot(html);
+
+      saveCache(snapshot);
+
+      return {
+        snapshot,
+        cacheStatus: "MISS"
+      };
+
+    } catch (error) {
+      if (stale) {
+        console.warn(
+          "[Shunel Charts] Using stale chart after upstream failure.",
+          {
+            code: error?.code || "SOURCE_ERROR"
+          }
+        );
+
+        return {
+          snapshot: stale.snapshot,
+          cacheStatus: "STALE"
+        };
+      }
+
+      throw error;
+
+    } finally {
+      inFlightRequest = null;
+    }
+  })();
+
+  return inFlightRequest;
+}
+
+// ============================================================================
+// RESPONSE GENERATION
+// ============================================================================
+
+function buildResponse(snapshot, filteredTracks) {
+  const { chart, date } = snapshot;
+
   /*
-   * updatedAt representa la fecha del ranking,
-   * no la hora de ejecución de esta petición.
-   *
-   * Se mantiene estable para permitir ETag y HTTP 304.
+   * updatedAt represents the chart date.
+   * It is not the execution time of this request.
    */
 
   const updatedAt = date.chartDate
@@ -1069,6 +1454,7 @@ function buildResponse(chart, filteredTracks, date) {
     updatedAt,
 
     count: filteredTracks.length,
+
     totalAvailable: chart.tracks.length,
 
     quality: chart.quality,
@@ -1079,12 +1465,19 @@ function buildResponse(chart, filteredTracks, date) {
   };
 }
 
-// ============================================================
+// ============================================================================
 // MAIN HANDLER
-// ============================================================
+// ============================================================================
 
 export default async function handler(req, res) {
-  if (req.method !== "GET" && req.method !== "HEAD") {
+  // --------------------------------------------------------------------------
+  // 1. HTTP METHOD VALIDATION
+  // --------------------------------------------------------------------------
+
+  if (
+    req.method !== "GET" &&
+    req.method !== "HEAD"
+  ) {
     res.setHeader("Allow", "GET, HEAD");
 
     return sendError(
@@ -1098,70 +1491,88 @@ export default async function handler(req, res) {
   }
 
   try {
-    // 1. Validate query parameters.
+    // ------------------------------------------------------------------------
+    // 2. QUERY VALIDATION
+    // ------------------------------------------------------------------------
 
-    const query = validateQuery(req.query || {});
+    const query = validateQuery(
+      req.query || {}
+    );
 
-    // 2. Retrieve source HTML.
+    // ------------------------------------------------------------------------
+    // 3. GET CHART SNAPSHOT
+    // ------------------------------------------------------------------------
 
-    const html = await fetchChartHtml();
+    const result = await getChartSnapshot();
 
-    // 3. Parse and validate chart.
-
-    const chart = parseChart(html);
-
-    // 4. Extract chart date.
-
-    const date = parseDate(html);
-
-    // 5. Apply filters.
+    // ------------------------------------------------------------------------
+    // 4. APPLY FILTERS
+    // ------------------------------------------------------------------------
 
     const tracks = applyQueryFilters(
-      chart.tracks,
+      result.snapshot.chart.tracks,
       query
     );
 
-    // 6. Build response.
+    // ------------------------------------------------------------------------
+    // 5. BUILD RESPONSE
+    // ------------------------------------------------------------------------
 
     const data = buildResponse(
-      chart,
-      tracks,
-      date
+      result.snapshot,
+      tracks
     );
 
-    // 7. Generate representation-specific ETag.
+    // ------------------------------------------------------------------------
+    // 6. GENERATE ETAG
+    // ------------------------------------------------------------------------
 
     const etag = computeETag(data);
 
     const body = JSON.stringify(data);
-    const contentLength = Buffer.byteLength(body, "utf8");
 
-    // 8. Set HTTP headers.
+    const contentLength = Buffer.byteLength(
+      body,
+      "utf8"
+    );
+
+    // ------------------------------------------------------------------------
+    // 7. SET RESPONSE HEADERS
+    // ------------------------------------------------------------------------
 
     setSuccessHeaders(
       res,
       etag,
-      contentLength
+      contentLength,
+      result.cacheStatus
     );
 
-    // 9. Conditional request handling.
+    // ------------------------------------------------------------------------
+    // 8. CONDITIONAL REQUEST
+    // ------------------------------------------------------------------------
 
-    const ifNoneMatch = req.headers["if-none-match"];
+    const ifNoneMatch =
+      req.headers["if-none-match"];
 
     if (matchesETag(ifNoneMatch, etag)) {
       return res.status(304).end();
     }
 
-    // 10. HEAD must return the same headers as GET,
-    //     without sending a response body.
+    // ------------------------------------------------------------------------
+    // 9. HEAD RESPONSE
+    // ------------------------------------------------------------------------
 
     if (req.method === "HEAD") {
       return res.status(200).end();
     }
 
-    // 11. Send JSON.
+    // ------------------------------------------------------------------------
+    // 10. JSON RESPONSE
+    // ------------------------------------------------------------------------
 
-    return res.status(200).send(body);
+    return res
+      .status(200)
+      .send(body);
 
   } catch (error) {
     return sendError(res, error);
