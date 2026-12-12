@@ -1331,6 +1331,48 @@
        // lyrics-studio.js va primero porque es script clásico y se ejecuta
        // antes que app.js (módulo diferido).
        // ================================================================ -->
+  <!-- // Diagnóstico temporal: solo se activa con ?debug=1 en la dirección -->
+  <script>
+    (function () {
+      if (!/[?&]debug=1/.test(location.search)) return;
+      var taps = 0, lastError = "ninguno";
+      var box = document.createElement("div");
+      box.style.cssText = "position:fixed;left:4px;right:4px;top:calc(env(safe-area-inset-top,0px) + 4px);z-index:2147483647;pointer-events:none;background:rgba(0,0,0,.88);color:#c5f36a;font:11px/1.35 monospace;padding:6px;border-radius:8px;white-space:pre-wrap;word-break:break-all";
+      function name(el) {
+        if (!el) return "nada";
+        var cls = typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).join(".") : "";
+        return el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + cls;
+      }
+      function show(x, y, target) {
+        var top = x === null ? null : document.elementFromPoint(x, y);
+        var inert = [].map.call(document.querySelectorAll("[inert]"), function (el) { return el.id || name(el); });
+        var vv = window.visualViewport;
+        box.textContent =
+          "toques: " + taps +
+          "\nrecibe: " + name(target) +
+          "\nencima: " + name(top) +
+          "\ndentro de: " + name(top && top.parentElement) +
+          "\ninert: " + (inert.join(", ") || "nada") +
+          "\nbody: " + (document.body.className || "-") +
+          "\nfoco: " + name(document.activeElement) +
+          "\nscroll: " + Math.round(window.scrollY) + "  desfase: " + Math.round(vv ? vv.offsetTop : 0) + "  alto: " + window.innerHeight + "/" + Math.round(vv ? vv.height : 0) +
+          "\nerror: " + lastError;
+      }
+      function onTap(event) {
+        var point = event.touches ? event.touches[0] : event;
+        taps += 1;
+        show(point.clientX, point.clientY, event.target);
+      }
+      window.addEventListener("error", function (e) { lastError = String(e.message).slice(0, 120); });
+      window.addEventListener("unhandledrejection", function (e) { lastError = String(e.reason && e.reason.message || e.reason).slice(0, 120); });
+      document.addEventListener("DOMContentLoaded", function () {
+        document.body.appendChild(box);
+        show(null, null, null);
+        window.addEventListener("ontouchstart" in window ? "touchstart" : "mousedown", onTap, { capture: true, passive: true });
+      });
+    })();
+  </script>
+
   <script src="/js/lyrics-studio.js"></script>
   <script type="module" src="/js/app.js"></script>
 

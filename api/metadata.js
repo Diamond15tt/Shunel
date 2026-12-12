@@ -1,52 +1,40 @@
-
 /* =========================================================
-   SHUNEL — METADATA API v4.2
-   MusicBrainz Recording
-       -> Releases / Release Groups
-       -> Cover Art Archive
+   SHUNEL — METADATA API v4.3
+   MusicBrainz Recording -> Releases / Release Groups
+   -> Cover Art Archive
 
    Runtime: Node.js / Vercel
    Module system: CommonJS
+
+   Compatible response and handler contract with v4.2.
    ========================================================= */
 
-const USER_AGENT =
-  'Shunel/4.2 (https://github.com/Diamond15tt/Shunel)';
+'use strict';
 
-const MUSICBRAINZ_URL =
-  'https://musicbrainz.org/ws/2/recording/';
+const USER_AGENT = 'Shunel/4.3 (https://github.com/Diamond15tt/Shunel)';
+const MUSICBRAINZ_URL = 'https://musicbrainz.org/ws/2/recording/';
+const COVER_ART_URL = 'https://coverartarchive.org/release-group';
 
-const COVER_ART_URL =
-  'https://coverartarchive.org/release-group';
-
-const REQUEST_TIMEOUT_MS = 2600;
+const REQUEST_TIMEOUT_MS = 2300;
 const TOTAL_BUDGET_MS = 8200;
-
 const POSITIVE_CACHE_TTL = 12 * 60 * 60 * 1000;
-const NEGATIVE_CACHE_TTL = 10 * 60 * 1000;
+const NEGATIVE_CACHE_TTL = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 180;
+const MAX_PENDING_REQUESTS = 120;
+const MAX_RECORDINGS = 12;
+const MAX_GROUPS_TO_CHECK = 3;
 
-const MAX_CACHE_ENTRIES = 150;
-
-const MBID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
+const MBID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const memoryCache = new Map();
 const pendingRequests = new Map();
 
 /* =========================================================
-   UTILIDADES
+   1. INPUT NORMALIZATION
    ========================================================= */
 
 function clean(value, maxLength = 180) {
   const input = Array.isArray(value) ? value[0] : value;
-
-  if (input === null || input === undefined) {
-    return '';
-  }
-
-  if (typeof input === 'object') {
-    return '';
-  }
-
+  if (input === null || input === undefined || typeof input === 'object') return '';
   return String(input)
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -78,198 +66,136 @@ function escapeRegExp(value) {
 }
 
 function isValidMbid(value) {
-  return (
-    typeof value === 'string' &&
-    MBID_REGEX.test(value)
-  );
+  return typeof value === 'string' && MBID_REGEX.test(value);
 }
 
 function isSafeHttps(value) {
   try {
-    return new URL(value).protocol === 'https:';
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
   } catch {
     return false;
   }
 }
 
-/* =========================================================
-   NORMALIZACIÓN DE ARTISTAS
-   ========================================================= */
-
 function splitArtists(value) {
-  return [
-    ...new Set(
-      clean(value, 200)
-        .split(
-          /\s*(?:,|&|\+|\/|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bx\b|\band\b|\by\b)\s*/i
-        )
-        .map(normalizeArtist)
-        .filter(Boolean)
-    )
-  ];
+  const source = clean(value, 240);
+  if (!source) return [];
+  return [...new Set(source
+    .split(/\s*(?:,|;|&|\+|\/|\bfeat\.?\b|\bft\.?\b|\bwith\b|\band\b)\s*/i)
+    .map(normalizeArtist)
+    .filter(Boolean))];
 }
 
 function artistsMatch(expected, candidate) {
   const a = normalizeArtist(expected);
   const b = normalizeArtist(candidate);
+  if (!a || !b) return false;
+  if (a === b) return true;
 
-  if (!a || !b) {
-    return false;
-  }
+  const aParts = splitArtists(expected);
+  const bParts = splitArtists(candidate);
+  if (aParts.some(x => bParts.some(y => x === y))) return true;
 
-  if (a === b || a.includes(b) || b.includes(a)) {
-    return true;
-  }
-
-  const expectedArtists = splitArtists(expected);
-  const candidateArtists = splitArtists(candidate);
-
-  return expectedArtists.some(expectedArtist =>
-    candidateArtists.some(candidateArtist =>
-      expectedArtist === candidateArtist ||
-      expectedArtist.includes(candidateArtist) ||
-      candidateArtist.includes(expectedArtist)
-    )
-  );
+  // Avoid broad substring matches such as a short name inside an unrelated name.
+  const boundaryMatch = (left, right) => {
+    if (left.length < 5 || right.length < 5) return false;
+    return new RegExp('(?:^| )' + escapeRegExp(left) + '(?:$| )').test(right) ||
+      new RegExp('(?:^| )' + escapeRegExp(right) + '(?:$| )').test(left);
+  };
+  return boundaryMatch(a, b);
 }
 
 /* =========================================================
-   NORMALIZACIÓN DE TÍTULOS Y ÁLBUMES
+   2. TRACK IDENTITY EXTRACTION
    ========================================================= */
 
-function cleanTrackTitle(rawTitle, rawArtist = '', rawAlbum = '') {
-  const original = clean(rawTitle, 240);
-
-  let title = original;
-  let album = clean(rawAlbum, 180);
-
-  const artist = clean(rawArtist, 200);
-
-  /*
-   * Eliminar el nombre del artista cuando YouTube
-   * lo incluye al principio del título.
-   */
-
-  if (artist) {
-    const artistVariants = [
-      artist,
-      ...splitArtists(artist)
-    ];
-
-    for (const variant of artistVariants) {
-      if (!variant) continue;
-
-      const expression = new RegExp(
-        '^' + escapeRegExp(variant) + '\\s*[-–—:|/]+\\s*',
-        'i'
-      );
-
-      if (expression.test(title)) {
-        title = title.replace(expression, '').trim();
-        break;
-      }
-    }
-  }
-
-  /*
-   * Separar el nombre del álbum.
-   *
-   * Ejemplo:
-   * TURiSTA (Visualizer) I DeBÍ TiRAR MáS FOToS
-   *
-   * El separador " I " se procesa antes de eliminar
-   * los adornos del video.
-   */
-
-  const albumSeparator = title.match(
-    /\s+(?:\||｜|I)\s+(?=[A-ZÁÉÍÓÚÑ0-9])/
-  );
-
-  if (albumSeparator) {
-    if (!album) {
-      album = title
-        .slice(
-          albumSeparator.index +
-          albumSeparator[0].length
-        )
-        .trim();
-    }
-
-    title = title
-      .slice(0, albumSeparator.index)
-      .trim();
-  }
-
-  /*
-   * Eliminar etiquetas entre paréntesis o corchetes
-   * relacionadas con el video.
-   */
-
-  const videoDecorations = [
-    'official',
-    'video',
-    'audio',
-    'lyrics?',
-    'lyric video',
-    'visualizer',
-    'prod',
-    'remix',
-    'remastered',
-    'remaster',
-    'live',
-    'acoustic',
-    'instrumental',
-    'explicit',
-    'clean',
-    'version',
-    'edit',
-    'radio',
-    'mix',
-    'hd',
-    '4k'
+function removeVideoDecorations(value) {
+  const labels = [
+    'official lyric video', 'official visualizer', 'official audio',
+    'official video', 'lyric video', 'video oficial', 'audio oficial',
+    'visualizer', 'lyrics', 'lyric', 'official', 'video', 'audio',
+    'hd', '4k'
   ].join('|');
 
-  const decorationRegex = new RegExp(
-    '\\s*[\\[(][^\\])]*\\b(?:' +
-    videoDecorations +
-    ')\\b[^\\])]*[\\])]',
-    'gi'
-  );
+  let result = String(value || '');
+  result = result.replace(new RegExp('\\s*[\\[(][^\\])]*(?:' + labels + ')[^\\])]*[\\])]\\s*', 'gi'), ' ');
+  result = result.replace(new RegExp('\\s+(?:' + labels + ')\\s*$', 'i'), '');
+  return result.replace(/\s+/g, ' ').trim();
+}
 
-  title = title.replace(decorationRegex, ' ');
+function stripArtistPrefix(title, artist) {
+  let result = title;
+  const variants = [artist, ...splitArtists(artist)]
+    .map(value => clean(value, 120))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
 
-  /*
-   * Eliminar adornos que aparezcan al final
-   * sin paréntesis.
-   */
+  for (const variant of variants) {
+    const expression = new RegExp('^' + escapeRegExp(variant) + '\\s*[-–—:|/]+\\s*', 'i');
+    if (expression.test(result)) {
+      result = result.replace(expression, '').trim();
+      break;
+    }
+  }
+  return result;
+}
 
-  title = title
-    .replace(
-      /\s+(?:official\s*(?:video|audio|lyric\s*video|visualizer)|video\s*oficial|audio\s*oficial|letra(?:\s*oficial)?|lyrics?|visualizer)\s*$/i,
-      ''
-    )
+function inferArtistFromTitle(title) {
+  const value = clean(title, 260);
+  // Only infer from the common, explicit "Artist - Track" form.
+  const match = value.match(/^([^|:–—-]{2,90})\s+[-–—]\s+(.{2,180})$/);
+  if (!match) return { artist: '', title: value };
+  const possibleArtist = clean(match[1], 90);
+  const possibleTitle = clean(match[2], 180);
+  if (!possibleArtist || !possibleTitle) return { artist: '', title: value };
+  if (/^(official|audio|video|lyrics?|topic|vevo)$/i.test(possibleArtist)) {
+    return { artist: '', title: value };
+  }
+  return { artist: possibleArtist, title: possibleTitle };
+}
+
+function cleanTrackTitle(rawTitle, rawArtist = '', rawAlbum = '') {
+  const original = clean(rawTitle, 260);
+  let title = original;
+  let artist = clean(rawArtist, 200);
+  let album = clean(rawAlbum, 180);
+
+  if (!artist) {
+    const inferred = inferArtistFromTitle(title);
+    if (inferred.artist) {
+      artist = inferred.artist;
+      title = inferred.title;
+    }
+  }
+
+  title = stripArtistPrefix(title, artist);
+
+  // Album extraction is intentionally conservative: only explicit separators.
+  const albumSeparator = title.match(/\s+(?:\||｜)\s+(?=[A-ZÁÉÍÓÚÑ0-9])/);
+  if (albumSeparator) {
+    if (!album) album = title.slice(albumSeparator.index + albumSeparator[0].length).trim();
+    title = title.slice(0, albumSeparator.index).trim();
+  }
+
+  title = removeVideoDecorations(title)
     .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '')
     .trim();
 
-  /*
-   * Limpiar álbum.
-   */
-
+  // Keep meaningful version descriptors such as Remix, Live and Acoustic.
   album = album
-    .replace(/\s*[\[(].*?[\])]\s*/g, ' ')
+    .replace(/\s*[\[(].*?[\])]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
   return {
     title: title || original,
+    artist,
     album,
     originalTitle: original
   };
 }
-
-/* =========================================================
-   BÚSQUEDAS MUSICBRAINZ
-   ========================================================= */
 
 function toLucene(value) {
   return String(value || '')
@@ -282,786 +208,348 @@ function toLucene(value) {
 }
 
 function getCacheKey(title, artist, album) {
-  return [
-    normalizeText(title),
-    normalizeArtist(artist),
-    normalizeText(album),
-    'front-500'
-  ].join('::');
+  return [normalizeText(title), normalizeArtist(artist), normalizeText(album), 'front-500-v43'].join('::');
 }
 
 /* =========================================================
-   CACHÉ EN MEMORIA
+   3. PROCESS CACHE (LRU + TTL)
    ========================================================= */
 
 function readCache(key) {
   const entry = memoryCache.get(key);
-
-  if (!entry) {
-    return null;
-  }
-
+  if (!entry) return null;
   if (Date.now() >= entry.expiresAt) {
     memoryCache.delete(key);
     return null;
   }
-
-  /*
-   * Mover al final para mantener las entradas
-   * recientemente utilizadas.
-   */
-
   memoryCache.delete(key);
   memoryCache.set(key, entry);
-
   return entry.data;
 }
 
 function writeCache(key, data, ttl) {
-  memoryCache.set(key, {
-    data,
-    expiresAt: Date.now() + ttl
-  });
-
+  memoryCache.set(key, { data, expiresAt: Date.now() + ttl });
   while (memoryCache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = memoryCache.keys().next().value;
-    memoryCache.delete(oldestKey);
+    memoryCache.delete(memoryCache.keys().next().value);
   }
 }
 
 /* =========================================================
-   TIMEOUT Y PETICIONES HTTP
+   4. DEADLINE-AWARE HTTP
    ========================================================= */
 
 function createTimeoutError() {
   const error = new Error('La petición excedió el tiempo disponible.');
-
   error.name = 'AbortError';
   error.code = 'ETIMEDOUT';
-
   return error;
 }
 
-async function fetchWithTimeout(
-  url,
-  options = {},
-  timeoutMs = REQUEST_TIMEOUT_MS,
-  deadline = Infinity,
-  readBody = true
-) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS, deadline = Infinity, readBody = true) {
   const controller = new AbortController();
-
   const parentSignal = options.signal;
+  const relayAbort = () => controller.abort(parentSignal.reason);
 
-  const relayAbort = () => {
-    controller.abort(parentSignal.reason);
-  };
+  if (parentSignal?.aborted) relayAbort();
+  else parentSignal?.addEventListener('abort', relayAbort, { once: true });
 
-  if (parentSignal?.aborted) {
-    relayAbort();
-  } else {
-    parentSignal?.addEventListener(
-      'abort',
-      relayAbort,
-      { once: true }
-    );
-  }
-
-  const remaining = Math.max(
-    1,
-    Math.min(timeoutMs, deadline - Date.now())
-  );
-
-  const timer = setTimeout(() => {
-    controller.abort(createTimeoutError());
-  }, remaining);
+  const remaining = Math.max(1, Math.min(timeoutMs, deadline - Date.now()));
+  const timer = setTimeout(() => controller.abort(createTimeoutError()), remaining);
 
   try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal
-    });
-
+    const response = await fetch(url, { ...options, signal: controller.signal });
     let body = '';
-
     if (readBody) {
-      /*
-       * El timeout permanece activo durante la lectura
-       * completa del cuerpo de la respuesta.
-       */
-
       body = await response.text();
     } else if (response.body) {
-      /*
-       * Para Cover Art Archive no necesitamos descargar
-       * la imagen. Basta con comprobar las cabeceras.
-       */
-
       await response.body.cancel().catch(() => {});
     }
-
-    return {
-      response,
-      body
-    };
+    return { response, body };
   } catch (error) {
-    if (
-      controller.signal.aborted &&
-      !parentSignal?.aborted
-    ) {
-      throw createTimeoutError();
-    }
-
+    if (controller.signal.aborted && !parentSignal?.aborted) throw createTimeoutError();
     throw error;
   } finally {
     clearTimeout(timer);
-
-    parentSignal?.removeEventListener(
-      'abort',
-      relayAbort
-    );
+    parentSignal?.removeEventListener('abort', relayAbort);
   }
 }
-
-/* =========================================================
-   RESPUESTAS JSON
-   ========================================================= */
 
 function parseJson(body, serviceName) {
   try {
     const data = JSON.parse(body);
-
-    if (!data || typeof data !== 'object') {
-      throw new Error('JSON inválido');
-    }
-
+    if (!data || typeof data !== 'object') throw new Error('JSON inválido');
     return data;
   } catch {
-    const error = new Error(
-      'Respuesta JSON inválida de ' + serviceName
-    );
-
+    const error = new Error('Respuesta JSON inválida de ' + serviceName);
     error.statusCode = 502;
-
     throw error;
   }
 }
 
-/* =========================================================
-   ARTIST CREDIT DE MUSICBRAINZ
-   ========================================================= */
-
 function getArtistCredit(credit, fallback = '') {
-  if (!Array.isArray(credit)) {
-    return fallback;
-  }
-
-  const result = credit
-    .map(item => {
-      const name = clean(
-        item?.name || item?.artist?.name,
-        100
-      );
-
-      const joinphrase =
-        typeof item?.joinphrase === 'string'
-          ? item.joinphrase
-          : '';
-
-      return name + joinphrase;
-    })
-    .join('')
-    .trim();
-
+  if (!Array.isArray(credit)) return fallback;
+  const result = credit.map(item => {
+    const name = clean(item?.name || item?.artist?.name, 100);
+    const joinphrase = typeof item?.joinphrase === 'string' ? item.joinphrase : '';
+    return name + joinphrase;
+  }).join('').trim();
   return result || fallback;
 }
 
 /* =========================================================
-   PUNTUACIÓN DE COINCIDENCIAS
+   5. MATCH SCORING
    ========================================================= */
 
 function tokenOverlap(a, b) {
-  const left = normalizeText(a)
-    .split(' ')
-    .filter(token => token.length > 1);
-
-  const right = new Set(
-    normalizeText(b)
-      .split(' ')
-      .filter(token => token.length > 1)
-  );
-
-  if (!left.length) {
-    return 0;
-  }
-
-  return (
-    left.filter(token => right.has(token)).length /
-    left.length
-  );
+  const left = normalizeText(a).split(' ').filter(token => token.length > 1);
+  const right = new Set(normalizeText(b).split(' ').filter(token => token.length > 1));
+  if (!left.length) return 0;
+  return left.filter(token => right.has(token)).length / left.length;
 }
 
-function scoreRecording(recording, title, artist) {
+function scoreRecording(recording, title, artist, relaxedArtist = false) {
   const expected = normalizeText(title);
   const candidate = normalizeText(recording?.title);
-
-  if (!expected || !candidate) {
-    return -1000;
-  }
+  if (!expected || !candidate) return -1000;
 
   let score = 0;
+  if (expected === candidate) score += 110;
+  else if (expected.includes(candidate) || candidate.includes(expected)) score += 58;
+  else score += tokenOverlap(title, recording.title) * 38;
 
-  if (expected === candidate) {
-    score += 100;
-  } else if (
-    expected.includes(candidate) ||
-    candidate.includes(expected)
-  ) {
-    score += 55;
-  } else {
-    score += tokenOverlap(title, recording.title) * 35;
-  }
-
-  const credit = getArtistCredit(
-    recording?.['artist-credit']
-  );
-
+  const credit = getArtistCredit(recording?.['artist-credit']);
   if (artist) {
-    score += artistsMatch(artist, credit)
-      ? 65
-      : -80;
+    if (artistsMatch(artist, credit)) score += 65;
+    else score += relaxedArtist ? -18 : -65;
   }
 
-  const musicBrainzScore = Number(recording?.score);
-
-  if (Number.isFinite(musicBrainzScore)) {
-    score += Math.min(
-      15,
-      Math.max(0, musicBrainzScore / 7)
-    );
-  }
-
-  if (recording?.video === 'true') {
-    score -= 4;
-  }
-
+  const mbScore = Number(recording?.score);
+  if (Number.isFinite(mbScore)) score += Math.min(12, Math.max(0, mbScore / 8));
+  if (recording?.video === 'true') score -= 3;
   return score;
 }
 
-function scoreReleaseGroup(
-  group,
-  title,
-  artist,
-  albumHint
-) {
-  if (!isValidMbid(group?.id)) {
-    return -1000;
-  }
-
+function scoreReleaseGroup(group, title, artist, albumHint, relaxedArtist = false) {
+  if (!isValidMbid(group?.id)) return -1000;
   const groupTitle = normalizeText(group.title);
   const expectedAlbum = normalizeText(albumHint);
-
   let score = 0;
 
-  /*
-   * Coincidencia del álbum extraído del título.
-   */
-
   if (expectedAlbum) {
-    if (groupTitle === expectedAlbum) {
-      score += 110;
-    } else if (
-      groupTitle.includes(expectedAlbum) ||
-      expectedAlbum.includes(groupTitle)
-    ) {
-      score += 65;
-    } else {
-      score -= 20;
-    }
+    if (groupTitle === expectedAlbum) score += 100;
+    else if (groupTitle.includes(expectedAlbum) || expectedAlbum.includes(groupTitle)) score += 55;
+    else score -= 12;
   }
 
-  /*
-   * Coincidencia del artista.
-   */
-
-  const credit = getArtistCredit(
-    group?.['artist-credit']
-  );
-
-  if (artistsMatch(artist, credit)) {
-    score += 35;
-  } else if (artist && credit) {
-    score -= 45;
+  const credit = getArtistCredit(group?.['artist-credit']);
+  if (artist && credit) {
+    if (artistsMatch(artist, credit)) score += 38;
+    else score += relaxedArtist ? -14 : -38;
+  } else if (artist && !credit) {
+    score += 0; // Missing release-group credit is not proof of a mismatch.
   }
 
-  /*
-   * Tipo de lanzamiento.
-   */
+  const primary = String(group?.['primary-type'] || '').toLowerCase();
+  const secondary = Array.isArray(group?.['secondary-types'])
+    ? group['secondary-types'].map(value => String(value).toLowerCase()) : [];
 
-  const primaryType = String(
-    group?.['primary-type'] || ''
-  ).toLowerCase();
-
-  const secondaryTypes = Array.isArray(
-    group?.['secondary-types']
-  )
-    ? group['secondary-types'].map(value =>
-        String(value).toLowerCase()
-      )
-    : [];
-
-  if (primaryType === 'album') {
-    score += 18;
-  } else if (
-    primaryType === 'single' ||
-    primaryType === 'ep'
-  ) {
-    score += 8;
-  }
-
-  if (secondaryTypes.includes('compilation')) {
-    score -= 15;
-  }
-
-  if (secondaryTypes.includes('live')) {
-    score -= 10;
-  }
-
-  if (
-    secondaryTypes.includes('bootleg') ||
-    secondaryTypes.includes('pseudo-release')
-  ) {
-    score -= 35;
-  }
-
-  if (secondaryTypes.includes('remix')) {
-    score -= 8;
-  }
-
-  if (/^\d{4}/.test(
-    clean(group?.['first-release-date'], 20)
-  )) {
-    score += 3;
-  }
-
-  score += tokenOverlap(
-    title,
-    group.title
-  ) * (expectedAlbum ? 5 : 12);
-
+  if (primary === 'album') score += 16;
+  else if (primary === 'single' || primary === 'ep') score += 8;
+  if (secondary.includes('compilation')) score -= 12;
+  if (secondary.includes('live')) score -= 5;
+  if (secondary.includes('bootleg') || secondary.includes('pseudo-release')) score -= 30;
+  if (secondary.includes('remix')) score -= 5;
+  if (/^\d{4}/.test(clean(group?.['first-release-date'], 20))) score += 2;
+  score += tokenOverlap(title, group.title) * (expectedAlbum ? 4 : 10);
   return score;
 }
 
 /* =========================================================
-   CONSULTA DE RECORDINGS
+   6. MUSICBRAINZ SEARCH STRATEGIES
    ========================================================= */
 
-async function searchRecordings(
-  title,
-  artist,
-  deadline
-) {
+function buildSearchUrl(title, artist) {
   const titleTerm = toLucene(title);
   const artistTerm = toLucene(artist);
+  if (!titleTerm) return null;
 
-  if (!titleTerm) {
-    return [];
-  }
-
-  let query;
-
-  if (artistTerm) {
-    query =
-      'recording:"' +
-      titleTerm +
-      '" AND artist:"' +
-      artistTerm +
-      '"';
-  } else {
-    query =
-      'recording:"' +
-      titleTerm +
-      '"';
-  }
+  const query = artistTerm
+    ? 'recording:"' + titleTerm + '" AND artist:"' + artistTerm + '"'
+    : 'recording:"' + titleTerm + '"';
 
   const url = new URL(MUSICBRAINZ_URL);
+  url.search = new URLSearchParams({ query, fmt: 'json', limit: String(MAX_RECORDINGS), inc: 'releases' }).toString();
+  return url.toString();
+}
 
-  url.search = new URLSearchParams({
-    query,
-    fmt: 'json',
-    limit: '8',
-    inc: 'releases'
-  }).toString();
+async function searchRecordings(title, artist, deadline) {
+  const url = buildSearchUrl(title, artist);
+  if (!url) return [];
 
-  const result = await fetchWithTimeout(
-    url.toString(),
-    {
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/json'
-      }
-    },
-    REQUEST_TIMEOUT_MS,
-    deadline
-  );
+  const result = await fetchWithTimeout(url, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }
+  }, REQUEST_TIMEOUT_MS, deadline);
 
   if (!result.response.ok) {
-    const error = new Error(
-      'MusicBrainz HTTP ' + result.response.status
-    );
-
-    error.statusCode =
-      result.response.status === 429 ||
-      result.response.status === 503
-        ? 503
-        : 502;
-
+    const error = new Error('MusicBrainz HTTP ' + result.response.status);
+    error.statusCode = result.response.status === 429 || result.response.status === 503 ? 503 : 502;
     throw error;
   }
 
-  const data = parseJson(
-    result.body,
-    'MusicBrainz'
-  );
-
-  return Array.isArray(data.recordings)
-    ? data.recordings
-    : [];
+  const data = parseJson(result.body, 'MusicBrainz');
+  return Array.isArray(data.recordings) ? data.recordings : [];
 }
 
-/* =========================================================
-   OBTENER RELEASE GROUPS DESDE LOS RELEASES
-   ========================================================= */
-
-function rankReleaseGroups(
-  recordings,
-  title,
-  artist,
-  albumHint
-) {
-  const rankedRecordings = recordings
-    .map(recording => ({
-      recording,
-      score: scoreRecording(
-        recording,
-        title,
-        artist
-      )
-    }))
-    .filter(item => item.score >= 55)
+function rankReleaseGroups(recordings, title, artist, albumHint, relaxedArtist = false) {
+  const ranked = recordings.map(recording => ({
+    recording,
+    score: scoreRecording(recording, title, artist, relaxedArtist)
+  })).filter(item => item.score >= (relaxedArtist ? 52 : 58))
     .sort((a, b) => b.score - a.score);
 
   const groups = new Map();
-
-  for (const item of rankedRecordings.slice(0, 5)) {
-    const releases = Array.isArray(
-      item.recording?.releases
-    )
-      ? item.recording.releases
-      : [];
-
+  for (const item of ranked.slice(0, 7)) {
+    const releases = Array.isArray(item.recording?.releases) ? item.recording.releases : [];
     for (const release of releases) {
-      const rawGroup = release?.['release-group'];
-
-      if (!isValidMbid(rawGroup?.id)) {
-        continue;
-      }
-
+      const raw = release?.['release-group'];
+      if (!isValidMbid(raw?.id)) continue;
       const group = {
-        ...rawGroup,
-
-        /*
-         * Algunos resultados no incluyen
-         * artist-credit dentro del release-group.
-         */
-
-        'artist-credit':
-          rawGroup['artist-credit'] ||
-          release['artist-credit']
+        ...raw,
+        'artist-credit': raw['artist-credit'] || release['artist-credit']
       };
-
-      const groupScore =
-        item.score +
-        scoreReleaseGroup(
-          group,
-          title,
-          artist,
-          albumHint
-        );
-
+      const score = item.score + scoreReleaseGroup(group, title, artist, albumHint, relaxedArtist);
       const previous = groups.get(group.id);
-
-      if (
-        !previous ||
-        groupScore > previous.score
-      ) {
+      if (!previous || score > previous.score) {
         groups.set(group.id, {
           group,
-          score: groupScore,
+          score,
           releaseDate: clean(release.date, 20),
           releaseTitle: clean(release.title, 180)
         });
       }
     }
   }
-
-  return [...groups.values()]
-    .sort((a, b) => b.score - a.score);
+  return [...groups.values()].sort((a, b) => b.score - a.score);
 }
 
 /* =========================================================
-   COVER ART ARCHIVE
+   7. COVER ART ARCHIVE LOOKUP
    ========================================================= */
 
 async function resolveCoverArt(mbid, deadline) {
-  if (!isValidMbid(mbid)) {
-    return '';
-  }
+  if (!isValidMbid(mbid) || Date.now() >= deadline - 100) return '';
+  const endpoint = COVER_ART_URL + '/' + encodeURIComponent(mbid) + '/front-500';
 
-  const endpoint =
-    COVER_ART_URL +
-    '/' +
-    encodeURIComponent(mbid) +
-    '/front-500';
-
-  /*
-   * Primera opción: HEAD.
-   */
-
+  // HEAD is cheap when supported by the archive/CDN.
   try {
-    const head = await fetchWithTimeout(
-      endpoint,
-      {
-        method: 'HEAD',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'image/*'
-        }
-      },
-      1500,
-      deadline,
-      false
-    );
+    const head = await fetchWithTimeout(endpoint, {
+      method: 'HEAD', redirect: 'follow',
+      headers: { 'User-Agent': USER_AGENT, Accept: 'image/*' }
+    }, 1300, deadline, false);
+    const type = head.response.headers.get('content-type') || '';
+    const finalUrl = head.response.url || endpoint;
+    if (head.response.ok && (!type || type.toLowerCase().startsWith('image/')) && isSafeHttps(finalUrl)) return finalUrl;
+  } catch { /* Try GET below. */ }
 
-    const contentType =
-      head.response.headers.get('content-type') || '';
-
-    const finalUrl =
-      head.response.url || endpoint;
-
-    if (
-      head.response.ok &&
-      (!contentType || contentType.startsWith('image/')) &&
-      isSafeHttps(finalUrl)
-    ) {
-      return finalUrl;
-    }
-  } catch {
-    // Continuar con GET si HEAD falla.
-  }
-
-  /*
-   * Segunda opción: GET.
-   *
-   * Algunos servidores no aceptan HEAD.
-   * No necesitamos descargar la imagen completa.
-   */
-
+  if (Date.now() >= deadline - 100) return '';
   try {
-    const get = await fetchWithTimeout(
-      endpoint,
-      {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'image/*',
-          Range: 'bytes=0-0'
-        }
-      },
-      1700,
-      deadline,
-      false
-    );
-
-    const contentType =
-      get.response.headers.get('content-type') || '';
-
-    const finalUrl =
-      get.response.url || endpoint;
-
-    if (
-      get.response.ok &&
-      contentType.startsWith('image/') &&
-      isSafeHttps(finalUrl)
-    ) {
-      return finalUrl;
-    }
-  } catch {
-    // Sin portada disponible.
-  }
-
+    const get = await fetchWithTimeout(endpoint, {
+      method: 'GET', redirect: 'follow',
+      headers: { 'User-Agent': USER_AGENT, Accept: 'image/*', Range: 'bytes=0-0' }
+    }, 1500, deadline, false);
+    const type = get.response.headers.get('content-type') || '';
+    const finalUrl = get.response.url || endpoint;
+    if (get.response.ok && type.toLowerCase().startsWith('image/') && isSafeHttps(finalUrl)) return finalUrl;
+  } catch { /* No artwork for this release group. */ }
   return '';
 }
 
-/* =========================================================
-   RESOLUCIÓN DE LA MEJOR PORTADA
-   ========================================================= */
-
-async function findBestCover(
-  title,
-  artist,
-  albumHint,
-  deadline
-) {
-  const recordings = await searchRecordings(
-    title,
-    artist,
-    deadline
-  );
-
-  const candidates = rankReleaseGroups(
-    recordings,
-    title,
-    artist,
-    albumHint
-  );
-
-  /*
-   * Consultar los candidatos mejor puntuados.
-   */
-
-  for (const candidate of candidates.slice(0, 3)) {
-    if (Date.now() >= deadline - 100) {
-      break;
-    }
-
-    const artwork = await resolveCoverArt(
-      candidate.group.id,
-      deadline
-    );
-
-    if (!artwork) {
-      continue;
-    }
-
+async function checkCandidates(recordings, title, artist, albumHint, deadline, relaxedArtist) {
+  const candidates = rankReleaseGroups(recordings, title, artist, albumHint, relaxedArtist);
+  for (const candidate of candidates.slice(0, MAX_GROUPS_TO_CHECK)) {
+    if (Date.now() >= deadline - 150) break;
+    const artwork = await resolveCoverArt(candidate.group.id, deadline);
+    if (!artwork) continue;
     return {
       artwork,
-
-      album: clean(
-        candidate.group.title ||
-        candidate.releaseTitle,
-        160
-      ),
-
-      date: clean(
-        candidate.group['first-release-date'] ||
-        candidate.releaseDate,
-        20
-      ),
-
+      album: clean(candidate.group.title || candidate.releaseTitle, 160),
+      date: clean(candidate.group['first-release-date'] || candidate.releaseDate, 20),
       musicbrainzId: candidate.group.id,
-
-      artist: getArtistCredit(
-        candidate.group['artist-credit'],
-        artist
-      )
+      artist: getArtistCredit(candidate.group['artist-credit'], artist)
     };
   }
+  return null;
+}
 
+async function findBestCover(title, artist, albumHint, deadline) {
+  const attempts = [];
+  if (artist) attempts.push({ artist, relaxed: false });
+  // A title-only pass recovers videos whose uploader/channel is not the performer.
+  attempts.push({ artist: '', relaxed: true });
+
+  let lastError = null;
+  for (const attempt of attempts) {
+    if (Date.now() >= deadline - 250) break;
+    try {
+      const recordings = await searchRecordings(title, attempt.artist, deadline);
+      if (!recordings.length) continue;
+      const result = await checkCandidates(
+        recordings, title, artist, albumHint, deadline,
+        Boolean(attempt.relaxed)
+      );
+      if (result) return result;
+    } catch (error) {
+      lastError = error;
+      // A failed first strategy must not prevent the fallback if budget remains.
+      if (Date.now() >= deadline - 500) break;
+    }
+  }
+  if (lastError && Date.now() >= deadline - 100) throw lastError;
   return null;
 }
 
 /* =========================================================
-   CABECERAS HTTP
+   8. RESPONSE AND CACHE HEADERS
    ========================================================= */
 
 function setCacheHeaders(res, status, hasArtwork) {
-  let cacheControl;
-
-  if (status >= 400) {
-    cacheControl = 'no-store';
-  } else if (hasArtwork) {
-    cacheControl =
-      'public, s-maxage=86400, stale-while-revalidate=3600';
-  } else {
-    cacheControl =
-      'public, s-maxage=300, stale-while-revalidate=300';
-  }
-
+  const cacheControl = status >= 400
+    ? 'no-store'
+    : hasArtwork
+      ? 'public, s-maxage=86400, stale-while-revalidate=3600'
+      : 'public, s-maxage=300, stale-while-revalidate=300';
   res.setHeader('Cache-Control', cacheControl);
-
-  res.setHeader(
-    'X-Content-Type-Options',
-    'nosniff'
-  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Vary', 'Accept-Encoding');
 }
 
 function sendJson(res, status, payload) {
-  if (res.writableEnded || res.headersSent) {
-    return;
-  }
-
-  setCacheHeaders(
-    res,
-    status,
-    Boolean(payload?.artwork)
-  );
-
+  if (res.writableEnded || res.headersSent) return;
+  setCacheHeaders(res, status, Boolean(payload?.artwork));
   return res.status(status).json(payload);
 }
 
 /* =========================================================
-   RESOLVER PRINCIPAL
+   9. METADATA RESOLVER
    ========================================================= */
 
-async function resolveMetadata(
-  titleInput,
-  artistInput,
-  albumInput,
-  deadline
-) {
-  const identity = cleanTrackTitle(
-    titleInput,
-    artistInput,
-    albumInput
-  );
-
+async function resolveMetadata(titleInput, artistInput, albumInput, deadline) {
+  const identity = cleanTrackTitle(titleInput, artistInput, albumInput);
   if (!identity.title) {
-    const error = new Error(
-      'Falta el título de la canción.'
-    );
-
+    const error = new Error('Falta el título de la canción.');
     error.statusCode = 400;
-
     throw error;
   }
 
-  const result = await findBestCover(
-    identity.title,
-    artistInput,
-    identity.album,
-    deadline
-  );
-
-  /*
-   * Respuesta válida sin portada.
-   * Se puede almacenar durante 10 minutos.
-   */
-
+  const result = await findBestCover(identity.title, identity.artist, identity.album, deadline);
   if (!result) {
     return {
       payload: {
         title: identity.title,
-        artist: clean(artistInput, 180),
+        artist: identity.artist,
         album: identity.album,
-        date: '',
-        artwork: '',
-        musicbrainzId: '',
-        source: 'none'
+        date: '', artwork: '', musicbrainzId: '', source: 'none'
       },
-
       ttl: NEGATIVE_CACHE_TTL
     };
   }
@@ -1069,229 +557,98 @@ async function resolveMetadata(
   return {
     payload: {
       title: identity.title,
-      artist: result.artist || clean(artistInput, 180),
+      artist: result.artist || identity.artist,
       album: result.album || identity.album,
       date: result.date,
-
-      artwork: isSafeHttps(result.artwork)
-        ? result.artwork
-        : '',
-
+      artwork: isSafeHttps(result.artwork) ? result.artwork : '',
       musicbrainzId: result.musicbrainzId,
-
       source: 'musicbrainz-cover-art-archive'
     },
-
     ttl: POSITIVE_CACHE_TTL
   };
 }
 
 /* =========================================================
-   VERCEL SERVERLESS HANDLER
+   10. VERCEL SERVERLESS HANDLER
    ========================================================= */
 
 module.exports = async function handler(req, res) {
-  /*
-   * Declarar fuera de try para que también
-   * esté disponible dentro de catch.
-   */
-
-  const method = String(
-    req?.method || 'GET'
-  ).toUpperCase();
-
+  const method = String(req?.method || 'GET').toUpperCase();
   try {
     if (method === 'OPTIONS') {
-      res.setHeader(
-        'Allow',
-        'GET, HEAD, OPTIONS'
-      );
-
-      res.setHeader(
-        'Cache-Control',
-        'no-store'
-      );
-
+      res.setHeader('Allow', 'GET, HEAD, OPTIONS');
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(204).end();
     }
 
     if (method !== 'GET' && method !== 'HEAD') {
-      res.setHeader(
-        'Allow',
-        'GET, HEAD, OPTIONS'
-      );
-
-      return sendJson(res, 405, {
-        error: 'Método no permitido.'
-      });
+      res.setHeader('Allow', 'GET, HEAD, OPTIONS');
+      return sendJson(res, 405, { error: 'Método no permitido.' });
     }
 
     const query = req?.query || {};
-
-    let title = clean(query.title, 240);
+    let title = clean(query.title, 260);
     let artist = clean(query.artist, 200);
     let album = clean(query.album, 180);
 
-    /*
-     * Compatibilidad con solicitudes donde
-     * req.query no esté disponible.
-     */
-
     if (req?.url) {
       try {
-        const parsed = new URL(
-          req.url,
-          'https://shunel.vercel.app'
-        );
-
-        title ||= clean(
-          parsed.searchParams.get('title'),
-          240
-        );
-
-        artist ||= clean(
-          parsed.searchParams.get('artist'),
-          200
-        );
-
-        album ||= clean(
-          parsed.searchParams.get('album'),
-          180
-        );
-      } catch {
-        // Se conserva lo recibido en req.query.
-      }
+        const parsed = new URL(req.url, 'https://shunel.vercel.app');
+        title ||= clean(parsed.searchParams.get('title'), 260);
+        artist ||= clean(parsed.searchParams.get('artist'), 200);
+        album ||= clean(parsed.searchParams.get('album'), 180);
+      } catch { /* Keep parsed framework query values. */ }
     }
 
-    if (!title) {
-      return sendJson(res, 400, {
-        error: 'Falta el título de la canción.'
-      });
-    }
+    if (!title) return sendJson(res, 400, { error: 'Falta el título de la canción.' });
 
-    const identity = cleanTrackTitle(
-      title,
-      artist,
-      album
-    );
+    const identity = cleanTrackTitle(title, artist, album);
+    title = identity.title;
+    artist = identity.artist;
+    album = identity.album;
 
-    const key = getCacheKey(
-      identity.title,
-      artist,
-      identity.album
-    );
-
-    /*
-     * Consultar caché.
-     */
-
-    const cached = readCache(key);
-
+    const key = getCacheKey(title, artist, album);
+    const forceRefresh = ['1', 'true', 'yes'].includes(clean(query.refresh, 8).toLowerCase());
+    const cached = forceRefresh ? null : readCache(key);
     if (cached) {
-      setCacheHeaders(
-        res,
-        200,
-        Boolean(cached.artwork)
-      );
-
-      if (method === 'HEAD') {
-        return res.status(200).end();
-      }
-
+      setCacheHeaders(res, 200, Boolean(cached.artwork));
+      if (method === 'HEAD') return res.status(200).end();
       return res.status(200).json(cached);
     }
 
-    /*
-     * Deduplicar solicitudes simultáneas.
-     */
-
     let task = pendingRequests.get(key);
-
     if (!task) {
-      const deadline =
-        Date.now() + TOTAL_BUDGET_MS;
+      if (pendingRequests.size >= MAX_PENDING_REQUESTS) {
+        return sendJson(res, 503, { error: 'El servicio está ocupado. Inténtalo de nuevo.', source: 'error' });
+      }
 
-      task = resolveMetadata(
-        title,
-        artist,
-        album,
-        deadline
-      )
+      const deadline = Date.now() + TOTAL_BUDGET_MS;
+      task = resolveMetadata(title, artist, album, deadline)
         .then(result => {
-          writeCache(
-            key,
-            result.payload,
-            result.ttl
-          );
-
+          writeCache(key, result.payload, result.ttl);
           return result.payload;
         })
-        .finally(() => {
-          pendingRequests.delete(key);
-        });
-
+        .finally(() => pendingRequests.delete(key));
       pendingRequests.set(key, task);
     }
 
     const payload = await task;
-
-    setCacheHeaders(
-      res,
-      200,
-      Boolean(payload.artwork)
-    );
-
-    if (method === 'HEAD') {
-      return res.status(200).end();
-    }
-
+    setCacheHeaders(res, 200, Boolean(payload.artwork));
+    if (method === 'HEAD') return res.status(200).end();
     return res.status(200).json(payload);
-
   } catch (error) {
-    /*
-     * Clasificar errores sin exponer detalles
-     * internos del servidor.
-     */
-
     const status = Number(error?.statusCode) ||
-      (
-        error?.name === 'AbortError' ||
-        error?.code === 'ETIMEDOUT'
-          ? 504
-          : 502
-      );
-
-    const safeStatus =
-      status >= 400 && status <= 599
-        ? status
-        : 500;
-
-    let message =
-      'No se pudieron obtener los metadatos musicales.';
-
-    if (safeStatus === 400) {
-      message = clean(error?.message, 180);
-    } else if (safeStatus === 503) {
-      message =
-        'MusicBrainz está temporalmente ocupado. Inténtalo de nuevo.';
-    } else if (safeStatus === 504) {
-      message =
-        'La búsqueda de portadas excedió el tiempo disponible.';
-    }
+      (error?.name === 'AbortError' || error?.code === 'ETIMEDOUT' ? 504 : 502);
+    const safeStatus = status >= 400 && status <= 599 ? status : 500;
+    let message = 'No se pudieron obtener los metadatos musicales.';
+    if (safeStatus === 400) message = clean(error?.message, 180);
+    else if (safeStatus === 503) message = 'MusicBrainz está temporalmente ocupado. Inténtalo de nuevo.';
+    else if (safeStatus === 504) message = 'La búsqueda de portadas excedió el tiempo disponible.';
 
     if (method === 'HEAD') {
-      setCacheHeaders(
-        res,
-        safeStatus,
-        false
-      );
-
+      setCacheHeaders(res, safeStatus, false);
       return res.status(safeStatus).end();
     }
-
-    return sendJson(res, safeStatus, {
-      error: message,
-      source: 'error'
-    });
+    return sendJson(res, safeStatus, { error: message, source: 'error' });
   }
 };
