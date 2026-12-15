@@ -30,7 +30,7 @@
   --player-text-secondary: var(--player-muted);
   --player-subtle: #8a8a8a;
   --player-eyebrow: rgba(255, 255, 255, .8);
-  --player-lyric: rgba(255, 255, 255, .38);
+  --player-lyric: rgba(255, 255, 255, .46);
   --player-text-shadow: 0 1px 10px rgba(0, 0, 0, .28);
 
   /* Acento */
@@ -243,9 +243,13 @@
   z-index: 50;
   left: calc(10px + var(--player-safe-left));
   right: calc(10px + var(--player-safe-right));
-  bottom: calc(var(--player-nav-height) + var(--player-safe-bottom) + var(--player-dock-gap));
+  /* Se apoya en las mismas medidas que la barra inferior (style.css) */
+  bottom: calc(
+    var(--chrome-bottom, calc(var(--player-nav-height) + var(--player-safe-bottom))) +
+    var(--dock-nav-separation, var(--player-dock-gap))
+  );
 
-  min-height: 66px;
+  min-height: var(--dock-height, 66px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -303,7 +307,8 @@
     0 0 0 1px rgba(255, 255, 255, .08);
   transition:
     transform var(--dur-base) ease,
-    opacity var(--dur-base) ease;
+    opacity var(--dur-base) ease,
+    scale .45s var(--player-ease-out);
 }
 
 .now-playing-text {
@@ -320,6 +325,9 @@
   opacity: .85;
 }
 .now-playing:active .now-playing-text { opacity: .8; }
+
+/* Pausa: la portada del mini reproductor se asienta un poco */
+body:not(.is-playing) .player-dock .current-art { scale: .94; }
 
 .current-title,
 .current-channel {
@@ -348,8 +356,7 @@
 .favorite-current { display: none; }
 
 .player-center {
-  position: relative;
-  z-index: 2;
+  position: static;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -449,9 +456,9 @@
 
 .player-dock .progress-row {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 0;
+  left: 18px;
+  right: 18px;
+  bottom: 2px;
   width: auto;
   height: 3px;
   display: block;
@@ -618,6 +625,19 @@
   background-color: rgba(255, 255, 255, .14);
 }
 
+/* 40 px visibles, 44 px táctiles */
+.full-player-header .icon-button,
+.full-player-info .icon-button,
+.queue-header .icon-button { position: relative; }
+
+.full-player-header .icon-button::after,
+.full-player-info .icon-button::after,
+.queue-header .icon-button::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+}
+
 /* Contenido */
 .full-player-content {
   position: relative;
@@ -745,8 +765,9 @@ body.is-playing .full-player-art-frame {
 
   display: block;
   width: 100%;
-  height: 32px;
-  margin: 0;
+  /* 40 px táctiles; el margen negativo conserva la altura visual anterior */
+  height: 40px;
+  margin: -4px 0;
   padding: 0;
   appearance: none;
   -webkit-appearance: none;
@@ -829,7 +850,7 @@ body.is-playing .full-player-art-frame {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(20px, 8vw, 44px);
+  gap: clamp(14px, 4.5vw, 24px);
 }
 
 .full-player-controls button {
@@ -871,10 +892,8 @@ body.is-playing .full-player-art-frame {
   width: 72px;
   height: 72px;
   box-shadow:
-    0 14px 34px rgba(0, 0, 0, .38),
-    0 0 0 1px rgba(255, 255, 255, .12),
-    inset 0 1px 0 rgba(255, 255, 255, .55),
-    inset 0 -3px 6px rgba(0, 0, 0, .1);
+    0 12px 32px rgba(0, 0, 0, .48),
+    0 0 24px -4px rgba(255, 255, 255, .22);
 }
 
 .full-player-controls .play-button:active {
@@ -890,7 +909,8 @@ body.is-playing .full-player-art-frame {
   flex-wrap: wrap;
   gap: 10px;
   padding-top: 2px;
-  padding-bottom: max(6px, var(--player-safe-bottom));
+  /* El área segura ya la cuenta .full-player: sumarla aquí la duplicaba */
+  padding-bottom: 6px;
 }
 
 .full-player-options button {
@@ -1180,6 +1200,8 @@ body.is-playing .full-player-art-frame {
   font-weight: 720;
   line-height: 1.42;
   letter-spacing: -.45px;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
   transform-origin: left center;
   transition:
     color var(--dur-base) ease,
@@ -1201,7 +1223,7 @@ body.is-playing .full-player-art-frame {
 }
 
 .player-lyrics p.far,
-.full-player #lyricsContainer .lyric-line.far { opacity: .3; }
+.full-player #lyricsContainer .lyric-line.far { opacity: .42; }
 
 .full-player #lyricsContainer,
 .full-player .player-lyrics {
@@ -1423,7 +1445,7 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .35; }
 
   .full-player-content { gap: 12px; }
   .full-player-art-frame { width: min(100%, calc(36 * var(--player-vh))); }
-  .full-player-controls { gap: 18px; }
+  .full-player-controls { gap: clamp(10px, 3.2vw, 18px); }
   .full-player-controls .control-button { width: 48px; height: 48px; }
   .full-player-controls .play-button { width: 64px; height: 64px; }
   .full-player-info h2 { font-size: 19px; }
@@ -1559,7 +1581,8 @@ body:not(.is-playing) .full-player #shunelVisualizer { opacity: .35; }
   .queue-panel { transform: none; }
 
   .full-player-art-frame,
-  body.is-playing .full-player-art-frame { scale: 1; }
+  body.is-playing .full-player-art-frame,
+  body:not(.is-playing) .player-dock .current-art { scale: 1; }
 
   .play-button.is-loading::after {
     animation: none;
@@ -1799,10 +1822,6 @@ html.is-radio .player-dock {
   cursor: pointer;
 }
 
-.full-player-controls {
-  gap: clamp(14px, 4.5vw, 24px);
-}
-
 .full-player-controls .control-button-sm {
   position: relative;
   width: 40px;
@@ -1828,6 +1847,7 @@ html.is-radio .player-dock {
   height: 4px;
   border-radius: 999px;
   transform: translateX(-50%);
+  background: #f2f2f2;
   background: color-mix(in srgb, var(--song-color) 45%, #ffffff);
   box-shadow: 0 0 8px var(--song-color);
 }
@@ -1843,10 +1863,12 @@ html.is-radio .player-dock {
   color: #ffffff;
 }
 
-.full-player-controls .play-button {
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, .48),
-    0 0 24px -4px color-mix(in srgb, var(--song-color) 45%, transparent);
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .full-player-controls .play-button {
+    box-shadow:
+      0 12px 32px rgba(0, 0, 0, .48),
+      0 0 24px -4px color-mix(in srgb, var(--song-color) 45%, transparent);
+  }
 }
 
 .full-player-upnext {
@@ -1906,16 +1928,13 @@ html.is-radio .player-dock {
   text-overflow: ellipsis;
 }
 
-.full-player-options {
-  padding-bottom: calc(10px + var(--player-safe-bottom));
-}
-
 /* =========================================================
    17. MODO VIDEO EN REPRODUCTOR COMPLETO
 ========================================================= */
 
 #fullVideoToggle.active {
   color: #ffffff;
+  background: rgba(255, 255, 255, .24);
   background: color-mix(in srgb, var(--song-color) 42%, rgba(255, 255, 255, .16));
   border-color: rgba(255, 255, 255, .36);
   box-shadow: 0 0 18px -4px var(--song-color);
@@ -1952,34 +1971,4 @@ html.is-radio .player-dock {
   max-height: 100%;
   margin: auto;
   border-radius: 0;
-}
-
-/* =========================================================
-   18. FIXES DE INICIO, MINI PLAYER Y TOPBAR
-========================================================= */
-
-.player-dock .player-center {
-  position: static;
-}
-
-.player-dock .progress-row {
-  left: 18px;
-  right: 18px;
-  bottom: 2px;
-}
-
-.topbar .icon-button,
-.topbar .profile-button {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
-  min-height: 40px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, .12);
-  background: rgba(255, 255, 255, .055);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
-}
-
-.main-content {
-  padding-bottom: calc(176px + env(safe-area-inset-bottom, 0px)) !important;
 }

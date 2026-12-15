@@ -35,7 +35,7 @@
     --text-soft: #e6e6e6;
     --muted: #a3a3a3;
     --muted-2: #8a8a8a;
-    --muted-3: #5c5c5c;
+    --muted-3: #707070;
 
     /* Acento (conectado con --shunel-accent / --shunel-on-accent) */
     --accent: var(--shunel-accent, #ffffff);
@@ -79,6 +79,7 @@
     --radius-lg: 18px;
     --radius-xl: 24px;
     --radius-2xl: 30px;
+    --radius-card: 18px;
     --radius-pill: 999px;
 
     /* Espaciado */
@@ -123,6 +124,16 @@
 
     --nav-bottom: max(var(--nav-gap), calc(var(--safe-bottom) - 6px));
     --chrome-bottom: calc(var(--nav-bottom) + var(--nav-height));
+
+    /* Espacio inferior del contenido: ÚNICA fuente de verdad.
+       Ninguna otra hoja debe fijar padding-bottom en .main-content. */
+    --content-bottom: calc(var(--chrome-bottom) + var(--space-8));
+    --content-bottom-dock: calc(
+      var(--chrome-bottom) +
+      var(--dock-height) +
+      var(--dock-nav-separation) +
+      var(--space-10)
+    );
 
     /* Movimiento */
     --ease: cubic-bezier(.25, .8, .25, 1);
@@ -196,6 +207,7 @@
     min-height: 100%;
     background: var(--bg);
     scroll-behavior: smooth;
+    scroll-padding-top: calc(var(--header-height) + var(--safe-top) + var(--space-2));
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
@@ -210,7 +222,8 @@
     overflow-x: clip;
     overscroll-behavior-x: none;
 
-    background: var(--bg);
+    /* El color base lo pone <html>; así el brillo de body::before queda visible */
+    background: transparent;
     color: var(--text);
     font-family: var(--font-body);
     font-size: var(--fs-body);
@@ -293,9 +306,8 @@
 
   body::before {
     content: "";
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 100vh;
+    position: fixed;
+    inset: 0;
     z-index: -1;
     pointer-events: none;
     background:
@@ -325,7 +337,7 @@
     padding:
       0
       calc(var(--page-padding) + var(--safe-right))
-      calc(var(--chrome-bottom) + var(--space-8))
+      var(--content-bottom)
       calc(var(--page-padding) + var(--safe-left));
   }
 
@@ -336,12 +348,12 @@
   }
 
   body:has(.player-dock:not([hidden])) .main-content {
-    padding-bottom: calc(
-      var(--chrome-bottom) +
-      var(--dock-height) +
-      var(--dock-nav-separation) +
-      40px
-    );
+    padding-bottom: var(--content-bottom-dock);
+  }
+
+  /* Sin :has() (Safari < 15.4) se reserva siempre el espacio del mini reproductor */
+  @supports not selector(:has(*)) {
+    .main-content { padding-bottom: var(--content-bottom-dock); }
   }
 
   .sidebar,
@@ -404,6 +416,16 @@
     contain-intrinsic-size: auto 400px;
   }
 
+  /* Sin retardo de doble toque en tarjetas y filas pulsables */
+  :is(.track-row, .album-card, .artist-card, .playlist-card, .quick-card, .discover-card, .carousel-item) {
+    touch-action: manipulation;
+  }
+
+  /* iOS: sin menú de "guardar imagen" al mantener pulsada una portada */
+  :is(.track-art, .album-art, .carousel-item, .shunel-recent-track, .queue-item) img {
+    -webkit-touch-callout: none;
+  }
+
   .track-list > .track-row {
     contain: layout style;
   }
@@ -416,6 +438,7 @@
     color: var(--text);
     font-family: var(--font-display);
     text-wrap: balance;
+    overflow-wrap: break-word;
   }
 
   h1 {
@@ -502,6 +525,7 @@
     padding: 2px var(--page-padding);
     scroll-padding-inline: var(--page-padding);
     overflow-x: auto;
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -634,24 +658,13 @@
     height: 19px;
   }
 
-  .topbar .icon-button,
-  .topbar .profile-button {
-    width: 42px;
-    min-width: 42px;
-    height: 42px;
-    border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, .09);
-  }
+  /* Tamaño, forma y acabado de .topbar .icon-button / .profile-button: ver capa glass */
 
   .topbar .icon-button svg,
   .topbar .profile-button svg {
     width: 20px;
     height: 20px;
     stroke-width: 1.75;
-  }
-
-  .topbar .profile-button {
-    background: rgba(255, 255, 255, .055);
   }
 
   .topbar .icon-button:active,
@@ -719,7 +732,7 @@
     margin: 0;
     padding: 8px 12px;
     border: 1px solid var(--border-soft);
-    border-radius: 20px;
+    border-radius: var(--radius-card);
     background: var(--panel);
     color: #ffffff;
     text-align: left;
@@ -730,20 +743,6 @@
     overflow: hidden;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
     transition: var(--transition-ui);
-  }
-
-  .quick-card:first-child {
-    background:
-      linear-gradient(135deg, rgba(244, 63, 94, .13), rgba(244, 63, 94, .025) 75%),
-      var(--panel);
-    border-color: rgba(244, 63, 94, .22);
-  }
-
-  .quick-card:nth-child(2) {
-    background:
-      linear-gradient(135deg, rgba(56, 189, 248, .11), rgba(56, 189, 248, .02) 75%),
-      var(--panel);
-    border-color: rgba(96, 165, 250, .20);
   }
 
   .quick-card:active {
@@ -765,7 +764,7 @@
   }
 
   .quick-card:first-child .quick-card-icon { color: #fb7185; }
-  .quick-card:nth-child(2) .quick-card-icon { color: #93c5fd; }
+  .quick-card:nth-child(2) .quick-card-icon { color: var(--text-soft); }
 
   .quick-card-icon svg {
     width: 20px;
@@ -793,7 +792,7 @@
     margin: 0;
     padding: var(--space-4);
     border: 1px solid var(--border-soft);
-    border-radius: 16px;
+    border-radius: var(--radius-card);
     background:
       radial-gradient(140px 140px at 100% 0%, rgba(255, 255, 255, .07), transparent 70%),
       var(--panel-2);
@@ -974,6 +973,7 @@
     padding: 2px var(--page-padding);
     scroll-padding-inline: var(--page-padding);
     overflow-x: auto;
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -1327,7 +1327,8 @@
     padding: 0 var(--page-padding) var(--space-2);
     scroll-padding-inline: var(--page-padding);
     overflow-x: auto;
-    scroll-snap-type: x mandatory;
+    overflow-y: hidden;
+    scroll-snap-type: x proximity;
     overscroll-behavior-x: contain;
     scroll-behavior: smooth;
     scrollbar-width: none;
@@ -1413,7 +1414,7 @@
     gap: 6px;
     padding: 24px 16px;
     border: 1px dashed rgba(255, 255, 255, .12);
-    border-radius: 16px;
+    border-radius: var(--radius-card);
     background: radial-gradient(ellipse at center, rgba(255, 255, 255, .035), transparent 75%);
     text-align: center;
   }
@@ -1494,7 +1495,7 @@
     left: calc(var(--space-3) + var(--safe-left));
     right: calc(var(--space-3) + var(--safe-right));
     bottom: var(--nav-bottom);
-    width: calc(100% - 24px);
+    width: calc(100% - 24px - var(--safe-left) - var(--safe-right));
     max-width: 560px;
     margin-inline: auto;
     height: var(--nav-height);
@@ -1930,6 +1931,17 @@
     box-shadow: 0 1px 0 rgba(255, 255, 255, .04);
   }
 
+  /* Safari: un backdrop-filter dentro de otro (topbar) no se ve y cuesta rendimiento */
+  .topbar .profile-button,
+  .topbar .glass-button {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* Botones sueltos: desenfoque más corto, mismo aspecto */
+  .profile-button,
+  .glass-button { --glass-blur: 16px; }
+
   .bottom-nav-item.active {
     background: linear-gradient(180deg, rgba(255, 255, 255, .15) 0%, rgba(255, 255, 255, .06) 100%);
     box-shadow:
@@ -2177,10 +2189,6 @@
 
     .track-row { min-height: 68px; }
     .bottom-nav { max-width: 480px; }
-
-    body:has(.player-dock:not([hidden])) .main-content {
-      padding-bottom: calc(var(--chrome-bottom) + var(--space-10));
-    }
   }
 
   @media (orientation: landscape) and (max-height: 500px) {
@@ -2278,5 +2286,77 @@
       transition-duration: .01ms !important;
       scroll-behavior: auto !important;
     }
+
+    .playing-indicator span {
+      animation: none;
+      transform: scaleY(.7);
+    }
   }
+
+  /* Foco hacia dentro donde el contenedor recorta (chips, pestañas, carruseles, barra inferior) */
+  :is(.filter-chip, .shunel-tab-btn, .bottom-nav-item):focus-visible,
+  :is(.horizontal-scroll, .music-carousel, .artist-carousel) > :focus-visible {
+    outline-offset: -3px;
+  }
+
+  @media (forced-colors: active) {
+    .topbar,
+    .bottom-nav,
+    .toast,
+    .modal,
+    .modal-content,
+    .glass-surface,
+    .glass-regular,
+    .glass-clear,
+    .glass-strong,
+    .glass-popover,
+    .glass-modal {
+      background: Canvas;
+      border: 1px solid CanvasText;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .bottom-nav-item.active,
+    .filter-chip.active,
+    .shunel-tab-btn.active {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .track-row.playing {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .skeleton::after { display: none; }
+  }
+}
+
+/* =========================================================
+   25. EXCEPCIONES SIN CAPA
+   components.css declara sus propias capas (shunel.*) DESPUÉS de las de
+   esta hoja, así que ganan a todo lo anterior. Lo que deba imponerse a
+   ellas va aquí, sin @layer.
+========================================================= */
+
+/* Botones de la topbar: 40 px visibles, 44 px táctiles */
+.topbar .icon-button,
+.topbar .profile-button {
+  position: relative;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .055);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+}
+
+.topbar .icon-button::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }

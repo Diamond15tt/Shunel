@@ -174,10 +174,9 @@
   overflow-wrap: anywhere;
 }
 
-/* // 7. Margen inferior extra para que nada quede tapado por el mini player */
-.main-content {
-  padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
-}
+/* // 7. El margen inferior del contenido (mini player + barra) lo calcula style.css
+   //    con --content-bottom / --content-bottom-dock. No fijarlo aquí: esta hoja
+   //    no tiene @layer y ganaría siempre sobre style.css. */
 
 /* // Sin backdrop / menos transparencia: tarjetas sólidas */
 @media (prefers-reduced-transparency: reduce) {

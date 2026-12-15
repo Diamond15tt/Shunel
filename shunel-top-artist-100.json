@@ -1,0 +1,1531 @@
+{
+  "id": "shunel-top-artists-100",
+  "version": 2,
+  "name": "Shunel Artist Artwork Pack — Top 100",
+  "description": "Portadas de artista para los 100 nombres del ranking mundial usado como base del pack. Las imágenes se consultan bajo demanda en Deezer y se guardan en caché local.",
+  "artists": [
+    {
+      "name": "Bruno Mars",
+      "normalizedName": "bruno mars",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "The Weeknd",
+      "normalizedName": "the weeknd",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Rihanna",
+      "normalizedName": "rihanna",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Justin Bieber",
+      "normalizedName": "justin bieber",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Lady Gaga",
+      "normalizedName": "lady gaga",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Taylor Swift",
+      "normalizedName": "taylor swift",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Ariana Grande",
+      "normalizedName": "ariana grande",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Drake",
+      "normalizedName": "drake",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Coldplay",
+      "normalizedName": "coldplay",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Michael Jackson",
+      "normalizedName": "michael jackson",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Bad Bunny",
+      "normalizedName": "bad bunny",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Katy Perry",
+      "normalizedName": "katy perry",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Shakira",
+      "normalizedName": "shakira",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Ed Sheeran",
+      "normalizedName": "ed sheeran",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "David Guetta",
+      "normalizedName": "david guetta",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Billie Eilish",
+      "normalizedName": "billie eilish",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Maroon 5",
+      "normalizedName": "maroon 5",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Olivia Rodrigo",
+      "normalizedName": "olivia rodrigo",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Lana Del Rey",
+      "normalizedName": "lana del rey",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Eminem",
+      "normalizedName": "eminem",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Pitbull",
+      "normalizedName": "pitbull",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Sia",
+      "normalizedName": "sia",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "SZA",
+      "normalizedName": "sza",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Calvin Harris",
+      "normalizedName": "calvin harris",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Kanye West",
+      "normalizedName": "kanye west",
+      "aliases": [
+        "Ye"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "KAROL G",
+      "normalizedName": "karol g",
+      "aliases": [
+        "Karol G"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "J Balvin",
+      "normalizedName": "j balvin",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Dua Lipa",
+      "normalizedName": "dua lipa",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Kendrick Lamar",
+      "normalizedName": "kendrick lamar",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Daddy Yankee",
+      "normalizedName": "daddy yankee",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Tame Impala",
+      "normalizedName": "tame impala",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Harry Styles",
+      "normalizedName": "harry styles",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Black Eyed Peas",
+      "normalizedName": "black eyed peas",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Travis Scott",
+      "normalizedName": "travis scott",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Beyoncé",
+      "normalizedName": "beyonce",
+      "aliases": [
+        "Beyonce"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Post Malone",
+      "normalizedName": "post malone",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Adele",
+      "normalizedName": "adele",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Miley Cyrus",
+      "normalizedName": "miley cyrus",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Linkin Park",
+      "normalizedName": "linkin park",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Arctic Monkeys",
+      "normalizedName": "arctic monkeys",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Shreya Ghoshal",
+      "normalizedName": "shreya ghoshal",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Justin Timberlake",
+      "normalizedName": "justin timberlake",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Tate McRae",
+      "normalizedName": "tate mcrae",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Doja Cat",
+      "normalizedName": "doja cat",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Sean Paul",
+      "normalizedName": "sean paul",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "sombr",
+      "normalizedName": "sombr",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Chris Brown",
+      "normalizedName": "chris brown",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Sam Smith",
+      "normalizedName": "sam smith",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Halsey",
+      "normalizedName": "halsey",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Britney Spears",
+      "normalizedName": "britney spears",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Arijit Singh",
+      "normalizedName": "arijit singh",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Alicia Keys",
+      "normalizedName": "alicia keys",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Shawn Mendes",
+      "normalizedName": "shawn mendes",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Sabrina Carpenter",
+      "normalizedName": "sabrina carpenter",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Queen",
+      "normalizedName": "queen",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Ellie Goulding",
+      "normalizedName": "ellie goulding",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Fuerza Regida",
+      "normalizedName": "fuerza regida",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Rauw Alejandro",
+      "normalizedName": "rauw alejandro",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Imagine Dragons",
+      "normalizedName": "imagine dragons",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Future",
+      "normalizedName": "future",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Elton John",
+      "normalizedName": "elton john",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Ozuna",
+      "normalizedName": "ozuna",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Marshmello",
+      "normalizedName": "marshmello",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "JAY-Z",
+      "normalizedName": "jay z",
+      "aliases": [
+        "Jay Z"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "The Chainsmokers",
+      "normalizedName": "the chainsmokers",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Olivia Dean",
+      "normalizedName": "olivia dean",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Madonna",
+      "normalizedName": "madonna",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Mariah Carey",
+      "normalizedName": "mariah carey",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "The Neighbourhood",
+      "normalizedName": "the neighbourhood",
+      "aliases": [
+        "The Neighborhood"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Zara Larsson",
+      "normalizedName": "zara larsson",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Pritam",
+      "normalizedName": "pritam",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Fleetwood Mac",
+      "normalizedName": "fleetwood mac",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Khalid",
+      "normalizedName": "khalid",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "JENNIE",
+      "normalizedName": "jennie",
+      "aliases": [
+        "Jennie"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Maluma",
+      "normalizedName": "maluma",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Anuel AA",
+      "normalizedName": "anuel aa",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "P!nk",
+      "normalizedName": "p nk",
+      "aliases": [
+        "Pink"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Lil Wayne",
+      "normalizedName": "lil wayne",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Radiohead",
+      "normalizedName": "radiohead",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Usher",
+      "normalizedName": "usher",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Wiz Khalifa",
+      "normalizedName": "wiz khalifa",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Ne-Yo",
+      "normalizedName": "ne yo",
+      "aliases": [
+        "Ne Yo"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Camila Cabello",
+      "normalizedName": "camila cabello",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "OneRepublic",
+      "normalizedName": "onerepublic",
+      "aliases": [
+        "One Republic"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Charlie Puth",
+      "normalizedName": "charlie puth",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "A.R. Rahman",
+      "normalizedName": "a r rahman",
+      "aliases": [
+        "AR Rahman"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Don Toliver",
+      "normalizedName": "don toliver",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Nicki Minaj",
+      "normalizedName": "nicki minaj",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Kesha",
+      "normalizedName": "kesha",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "ADÉLA",
+      "normalizedName": "adela",
+      "aliases": [
+        "Adela"
+      ],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "50 Cent",
+      "normalizedName": "50 cent",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "DJ Snake",
+      "normalizedName": "dj snake",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Red Hot Chili Peppers",
+      "normalizedName": "red hot chili peppers",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Myke Towers",
+      "normalizedName": "myke towers",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Farruko",
+      "normalizedName": "farruko",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Dominic Fike",
+      "normalizedName": "dominic fike",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Diplo",
+      "normalizedName": "diplo",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Swae Lee",
+      "normalizedName": "swae lee",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "Peso Pluma",
+      "normalizedName": "peso pluma",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    },
+    {
+      "name": "One Direction",
+      "normalizedName": "one direction",
+      "aliases": [],
+      "ids": {
+        "musicbrainz": null,
+        "deezer": null
+      },
+      "artwork": {
+        "url": null,
+        "source": null,
+        "verified": false
+      },
+      "updatedAt": null
+    }
+  ]
+}
+{}
