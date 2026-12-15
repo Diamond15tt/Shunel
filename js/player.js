@@ -1131,7 +1131,6 @@ export class YouTubePlayer {
       return true;
     }
 
-    this.currentVideoId = videoId;
     this._lastError = null;
     this._autoplayFallbackUsed = false;
 
@@ -1156,6 +1155,7 @@ export class YouTubePlayer {
       return true;
     }
 
+    this.currentVideoId = videoId;
     this.pendingVideoId = null;
     this.pendingOptions = null;
 
@@ -1914,6 +1914,7 @@ export class YouTubePlayer {
 
   _updateMediaSessionState(state) {
     if (
+      !this.options.autoSyncMediaSession ||
       !this.mediaSessionEnabled ||
       typeof navigator === "undefined" ||
       !("mediaSession" in navigator)
@@ -1943,6 +1944,7 @@ export class YouTubePlayer {
     duration = this.getDuration()
   ) {
     if (
+      !this.options.autoSyncMediaSession ||
       !this.mediaSessionEnabled ||
       typeof navigator === "undefined" ||
       !("mediaSession" in navigator) ||

@@ -242,34 +242,47 @@ function refreshQueue() { scheduleRender("queue"); }
    3. iOS: AUDIO SILENCIOSO + AUDIO SESSION
    ========================================================================= */
 
+// WAV silencioso válido (8 kHz, 8-bit mono, muestras reales en 0x80) para sostener AudioSession en iOS
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQQAAACAgICA";
+
 const silentAudio = document.createElement("audio");
-silentAudio.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+silentAudio.src = SILENT_WAV_DATA_URI;
 silentAudio.loop = true;
 silentAudio.setAttribute("playsinline", "");
+silentAudio.setAttribute("webkit-playsinline", "");
 
 function triggerIOSAudioContext() {
+  if (!isIOSDevice) return; // En Android competiría por el Audio Focus con el iframe de YouTube
   clearTimeout(playback.silentPauseTimer);
   playback.silentPauseTimer = null;
   try {
-    const result = silentAudio.play();
-    if (result?.catch) result.catch(() => {});
+    if (silentAudio.paused) {
+      const result = silentAudio.play();
+      if (result?.catch) result.catch(() => {});
+    }
   } catch {}
 }
 
 function pauseIOSAudioContext(immediate = false) {
+  if (!isIOSDevice) return;
   clearTimeout(playback.silentPauseTimer);
+  playback.silentPauseTimer = null;
   if (immediate) {
     try { silentAudio.pause(); } catch {}
     return;
   }
   playback.silentPauseTimer = setTimeout(() => {
-    if (!isPlaying) {
+    playback.silentPauseTimer = null;
+    if (!isPlaying && playback.phase !== "loading") {
       try { silentAudio.pause(); } catch {}
     }
-  }, 1500);
+  }, 4000);
 }
 
-document.addEventListener("pointerdown", triggerIOSAudioContext, { once: true });
+if (isIOSDevice) {
+  document.addEventListener("pointerdown", triggerIOSAudioContext, { once: true });
+}
 
 try {
   if (navigator.audioSession && "type" in navigator.audioSession) {
@@ -925,8 +938,10 @@ function finishCurrent(reason) {
   playback.listened = 0;
 }
 
+const isMobileDevice = isIOSDevice || /Android/i.test(navigator.userAgent || "");
+
 function fadeInVolume() {
-  if (isIOSDevice || playback.muted || !player?.setVolume) return;
+  if (isMobileDevice || playback.muted || !player?.setVolume) return;
   clearInterval(playback.fadeTimer);
   const target = Math.max(0, Math.min(100, Number(ui.elements.volumeBar?.value ?? 75)));
   if (target <= 5) return;
@@ -986,8 +1001,8 @@ function selectAndPlayTrack(inputTrack, options = {}) {
   playback.lastDuration = 0;
   playback.retryCount = 0;
   playback.watchdogRetried = false;
-  playback.pendingResume = false;
   playback.resumeAt = resumeAt > 5 ? resumeAt : 0;
+  playback.pendingResume = playback.resumeAt > 5;
   autoplayIds.delete(track.videoId);
 
   currentTrack = track;
@@ -1012,12 +1027,14 @@ function selectAndPlayTrack(inputTrack, options = {}) {
 
   isPlaying = false;
   ui.setPlaying(false);
-  ui.setProgress(0, 0);
+  ui.setProgress(playback.resumeAt, 0);
   updateMediaMetadata(track);
   updateMediaPlaybackState(true);
   refreshCollections();
   refreshQueue();
-  saveResumeState(true);
+  if (!playback.pendingResume) {
+    saveResumeState(true);
+  }
 
   if (!player) {
     ui.toastMessage("El reproductor todavía se está cargando.");
@@ -1043,11 +1060,12 @@ function armWatchdog(token) {
       return;
     }
     playback.watchdogRetried = false;
+    playback.phase = "paused";
     ui.setPlaybackLoading(false);
     ui.toastMessage(
       navigator.onLine === false
-        ? "Sin conexión. Revisa tu internet."
-        : "Toca reproducir para continuar."
+        ? "Sin conexión. Revisa tu internet para reproducir."
+        : "La canción tardó demasiado en responder. Toca reproducir para reintentar."
     );
   }, 8000);
 }
@@ -2700,7 +2718,11 @@ function bindFullPlayerEvents() {
       ui.toastMessage("Primero reproduce una canción.");
       return;
     }
-    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(currentTrack.videoId)}`;
+    const currentSec = Math.floor(getPosition());
+    try { player?.pause?.(); } catch {}
+    pauseIOSAudioContext(true);
+    const timeParam = currentSec > 2 ? `&t=${currentSec}s` : "";
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(currentTrack.videoId)}${timeParam}`;
     window.open(url, "_blank", "noopener,noreferrer");
     ui.toastMessage("Abriendo en YouTube para usar imagen en imagen.");
   });
@@ -2968,26 +2990,53 @@ function stopProgressUpdates() {
 
 const UNPLAYABLE = new Set([100, 101, 150, 153]);
 
-function handlePlayerError(code) {
+const YT_ERROR_LABELS = {
+  2: "ID de video inválido",
+  5: "Error del reproductor HTML5",
+  100: "Video eliminado o privado",
+  101: "Reproducción embebida bloqueada por el dueño",
+  150: "Reproducción embebida bloqueada por el dueño",
+  153: "Error de origen o configuración del reproductor"
+};
+
+function notifyRuntimeError(message) {
+  const now = Date.now();
+  if (now - (notifyRuntimeError.lastAt || 0) < 4000) return;
+  notifyRuntimeError.lastAt = now;
+  try { ui.toastMessage(message); } catch {}
+}
+
+function handlePlayerError(payload) {
   const token = playback.token;
+  const code = typeof payload === "object" && payload !== null ? payload.code : payload;
   const numeric = Number(code);
+  const detail =
+    (typeof payload === "object" && payload?.message) ||
+    YT_ERROR_LABELS[numeric] ||
+    (Number.isFinite(numeric) ? `Código ${numeric}` : "Error desconocido");
+
   isPlaying = false;
   playback.phase = "error";
   stopProgressUpdates();
   ui.setPlaying(false);
   ui.setPlaybackLoading(false);
   updateMediaPlaybackState(false);
-  console.warn("[Shunel] YouTube player error:", code);
+  console.warn("[Shunel] YouTube player error:", code, detail);
 
   if ((numeric === 2 || numeric === 5) && playback.retryCount < 2 && currentTrack) {
     playback.retryCount += 1;
     const delay = playback.retryCount === 1 ? 600 : 1500;
+    ui.toastMessage(`Error ${numeric} (${detail}). Reintentando (${playback.retryCount}/2)...`);
     setTimeout(() => {
       if (token !== playback.token || !currentTrack) return;
       try {
+        playback.phase = "loading";
         ui.setPlaybackLoading(true);
         player.play(currentTrack.videoId);
-      } catch {}
+        armWatchdog(token);
+      } catch (err) {
+        ui.setPlaybackError(`Error al reintentar: ${err?.message || detail}`);
+      }
     }, delay);
     return;
   }
@@ -2999,13 +3048,13 @@ function handlePlayerError(code) {
   playback.errorStreak += 1;
   if (playback.errorStreak > 3) {
     playback.errorStreak = 0;
-    ui.setPlaybackError("Varias canciones seguidas no se pudieron reproducir. Elige otra.");
+    ui.setPlaybackError(`Error ${Number.isFinite(numeric) ? numeric : ""}: ${detail}. Varias canciones fallaron seguidas.`);
     return;
   }
   ui.toastMessage(
-    UNPLAYABLE.has(numeric)
-      ? "Este video no se puede reproducir aquí. Saltando..."
-      : "YouTube no pudo reproducir este video. Saltando..."
+    navigator.onLine === false
+      ? "Sin conexión a internet. Saltando..."
+      : `Error ${Number.isFinite(numeric) ? numeric : ""} (${detail}). Saltando...`.trim()
   );
   setTimeout(() => {
     if (token === playback.token) playNext({ reason: "error" });
@@ -3037,9 +3086,25 @@ function handleStateChange(state) {
     channel?.postMessage({ type: "playing", tabId: TAB_ID });
     if (playback.resumeAt > 5) {
       const target = playback.resumeAt;
-      playback.resumeAt = 0;
       const duration = getDuration();
-      if (!duration || target < duration - 10) seekTo(target);
+      if (!duration || target < duration - 10) {
+        seekTo(target);
+        // Safari iOS suele ignorar el primer seekTo al instante de entrar en PLAYING
+        setTimeout(() => {
+          if (isPlaying && playback.resumeAt === target) {
+            if (getPosition() < target - 3) {
+              seekTo(target);
+            }
+            playback.resumeAt = 0;
+            playback.pendingResume = false;
+          }
+        }, 400);
+      } else {
+        playback.resumeAt = 0;
+        playback.pendingResume = false;
+      }
+    } else {
+      playback.pendingResume = false;
     }
   } else {
     clearInterval(playback.fadeTimer);
@@ -3051,7 +3116,10 @@ function handleStateChange(state) {
     }
     if (state === PS.ENDED) playback.phase = "ended";
     stopProgressUpdates();
-    saveResumeState(true);
+    const pos = getPosition();
+    if (pos > 5 || state === PS.ENDED) {
+      saveResumeState(true);
+    }
   }
 }
 
@@ -3088,11 +3156,17 @@ function initializePlayer() {
     },
     onStateChange: handleStateChange,
     onEnded: handleEnded,
-    onError: handlePlayerError
+    onError: handlePlayerError,
+    onAutoplayBlocked: () => {
+      ui.toastMessage("El navegador bloqueó el audio automático. Toca la pantalla para activar el sonido.");
+    },
+    onAutoplayMutedFallback: () => {
+      ui.toastMessage("Reproduciendo en silencio por bloqueo del navegador. Toca la pantalla para activar el sonido.");
+    }
   });
   player.init().catch(error => {
     console.error("[Shunel] Player initialization:", error);
-    ui.toastMessage("No se pudo cargar el reproductor de YouTube.");
+    ui.setPlaybackError(`No se pudo cargar el reproductor de YouTube: ${error?.message || "revisa tu conexión o bloqueadores"}.`);
   });
 }
 
@@ -3115,13 +3189,15 @@ function bindLifecycle() {
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) saveResumeState(true);
+    if (document.hidden) {
+      stopProgressUpdates();
+      saveResumeState(true);
+      return;
+    }
     if (isPlaying) {
       startProgressUpdates();
-      if (!document.hidden) {
-        progressTick();
-        updateMediaPosition();
-      }
+      progressTick();
+      updateMediaPosition();
     }
   });
   window.addEventListener("pagehide", event => {
@@ -3140,12 +3216,20 @@ function bindLifecycle() {
   window.addEventListener("offline", () => ui.toastMessage("Sin conexión. La música puede detenerse."));
   window.addEventListener("online", () => {
     ui.toastMessage("Conexión recuperada.");
-    if (playback.phase === "loading" && currentTrack) {
+    if ((playback.phase === "loading" || playback.phase === "error") && currentTrack) {
       try {
+        playback.phase = "loading";
         player?.play?.(currentTrack.videoId);
         armWatchdog(playback.token);
       } catch {}
     }
+  });
+
+  window.addEventListener("error", event => {
+    const msg = event?.error?.message || event?.message;
+    if (!msg) return;
+    console.error("[Shunel] Error global:", event.error || msg);
+    notifyRuntimeError(`Error en la app: ${msg}`);
   });
 
   window.addEventListener("unhandledrejection", event => {
@@ -3154,6 +3238,8 @@ function bindLifecycle() {
       return;
     }
     console.warn("[Shunel] Promesa rechazada:", event.reason);
+    const msg = event.reason?.message || (typeof event.reason === "string" ? event.reason : "");
+    if (msg) notifyRuntimeError(`Error inesperado: ${msg}`);
   });
 }
 
