@@ -1972,3 +1972,35 @@ html.is-radio .player-dock {
   margin: auto;
   border-radius: 0;
 }
+
+/* =========================================================
+   18. FIX: EVITAR BLOQUEO DE CLICS EN MENÚ PRINCIPAL
+========================================================= */
+
+/* Cuando el reproductor completo NO está abierto, nunca debe interceptar toques */
+.full-player:not(.active) {
+  pointer-events: none !important;
+  visibility: hidden !important;
+  z-index: -1;
+}
+
+/* Cuando el reproductor NO está en modo video, el stage de YouTube no intercepta toques */
+.youtube-stage:not(.is-video-overlay) {
+  pointer-events: none;
+}
+
+#fullPlayer:not(.is-video-mode) .youtube-stage.is-video-overlay {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+/* La cola cerrada nunca debe bloquear clics */
+.queue-panel:not(.active) {
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
+/* Asegurar que el mini reproductor siempre responda cuando el reproductor completo está cerrado */
+body:not(.full-player-open) .player-dock {
+  pointer-events: auto !important;
+}
