@@ -5,7 +5,7 @@ import {
 } from "./search.js";
 
 import { initCostaRicaTop50 } from "./charts.js";
-import { YouTubePlayer } from "./player.js";
+import YouTubePlayer from "./player.js?v=2";
 import { QueueManager } from "./queue.js";
 import { MusicLibrary } from "./library.js";
 import { ShunelUI } from "./ui.js";
@@ -172,6 +172,18 @@ function formatTime(seconds) {
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
 }
 
+function getRepeatMode() {
+  if (typeof queue.getRepeatMode === "function") return queue.getRepeatMode();
+  const mode = queue.repeat;
+  return mode === "all" || mode === "one" ? mode : "off";
+}
+
+function setRepeatMode(mode) {
+  const safeMode = mode === "all" || mode === "one" ? mode : "off";
+  if (typeof queue.repeatMode === "function") queue.repeatMode(safeMode);
+  else queue.repeat = safeMode;
+}
+
 function safeNumber(fn, fallback = 0) {
   try {
     const value = Number(fn());
@@ -183,6 +195,13 @@ function safeNumber(fn, fallback = 0) {
 
 function getPosition() { return safeNumber(() => player?.getCurrentTime?.()); }
 function getDuration() { return safeNumber(() => player?.getDuration?.()); }
+
+function getBarVolume(fallback = 75) {
+  const raw = ui.elements.volumeBar?.value;
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : fallback;
+}
 
 function isTypingTarget(target) {
   if (!(target instanceof Element)) return false;
@@ -243,7 +262,6 @@ function refreshQueue() { scheduleRender("queue"); }
    3. iOS: AUDIO SILENCIOSO + AUDIO SESSION
    ========================================================================= */
 
-// WAV silencioso válido (8 kHz, 8-bit mono, muestras reales en 0x80) para sostener AudioSession en iOS
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQQAAACAgICA";
 
@@ -254,7 +272,7 @@ silentAudio.setAttribute("playsinline", "");
 silentAudio.setAttribute("webkit-playsinline", "");
 
 function triggerIOSAudioContext() {
-  if (!isIOSDevice) return; // En Android competiría por el Audio Focus con el iframe de YouTube
+  if (!isIOSDevice) return;
   clearTimeout(playback.silentPauseTimer);
   playback.silentPauseTimer = null;
   try {
@@ -297,7 +315,6 @@ try {
 
 let artworkColorRequest = 0;
 let artworkFetchController = null;
-
 let showRemainingTime = false;
 
 function applySongColor(color, secondary = "") {
@@ -330,7 +347,6 @@ function polishFullPlayerMetadata(track) {
   if (!track) return;
   const artistRaw = cleanArtist(getArtist(track)) || getArtist(track);
   let titleRaw = cleanTitle(track.title || track.name || "") || track.title || "Nada sonando";
-  // Quita prefijo redundante "Artista - " si ya se muestra el artista abajo
   const escapedArtist = artistRaw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (escapedArtist) {
     titleRaw = titleRaw.replace(new RegExp(`^${escapedArtist}\\s*[-–—|:]\\s*`, "i"), "").trim();
@@ -380,7 +396,6 @@ function extractVibrantColorFromImage(image) {
 
     const saturation = max === 0 ? 0 : (max - min) / max;
     const lumaWeight = 1 - Math.abs(luma - 0.5) * 1.15;
-    // Prioriza píxeles saturados (ideal para portadas oscuras con un detalle vivo en el centro)
     const weight = Math.max(0.1, Math.pow(saturation, 1.6) * 4.5 + Math.max(0, lumaWeight) * 0.6);
 
     if (saturation > 0.22 && weight > peakScore) {
@@ -399,7 +414,6 @@ function extractVibrantColorFromImage(image) {
   let useG = totalWeight ? weightedG / totalWeight : fallbackG / fallbackCount;
   let useB = totalWeight ? weightedB / totalWeight : fallbackB / fallbackCount;
 
-  // Si el promedio salió muy gris pero hay un punto focal vivo, mezcla hacia ese color
   const useSat = (Math.max(useR, useG, useB) - Math.min(useR, useG, useB)) / (Math.max(useR, useG, useB) || 1);
   if (peakScore > 0 && useSat < 0.24) {
     useR = useR * 0.35 + peakR * 0.65;
@@ -447,7 +461,6 @@ async function setFullPlayerBackground(track) {
   let objectUrl = "";
 
   try {
-    // fetch con mode:"cors" evita reutilizar la caché sin CORS de <img>
     let srcToLoad = artUrl;
     if (/^https?:\/\//i.test(artUrl)) {
       const resp = await fetch(artUrl, { mode: "cors", cache: "no-store", signal: controller.signal });
@@ -556,7 +569,9 @@ function seekBy(offset) {
 
 function seekTo(seconds) {
   if (!player) return;
-  const value = Math.max(0, Number(seconds) || 0);
+  const parsed = Number(seconds);
+  if (!Number.isFinite(parsed)) return;
+  const value = Math.max(0, parsed);
   if (playback.pendingResume) {
     playback.resumeAt = value;
     const duration = playback.lastDuration || 0;
@@ -963,7 +978,7 @@ function fadeInVolume() {
   if (sleep.fading) return;
   if (isMobileDevice || playback.muted || !player?.setVolume) return;
   clearInterval(playback.fadeTimer);
-  const target = Math.max(0, Math.min(100, Number(ui.elements.volumeBar?.value ?? 75)));
+  const target = getBarVolume(75);
   if (target <= 5) return;
   let step = 0;
   const totalSteps = 6;
@@ -1192,7 +1207,7 @@ async function fetchAutoplayTracks(seed, limit = 5) {
 
 async function ensureAutoplayBuffer(token = playback.token) {
   if (!brain.settings.autoplay || !currentTrack || sleep.mode === "track") return;
-  if (queue.getRepeatMode() !== "off") return;
+  if (getRepeatMode() !== "off") return;
   if (playback.prefetchToken === token) return;
   if (queue.getItems().length >= 2) return;
   playback.prefetchToken = token;
@@ -1249,7 +1264,7 @@ function playNext(options = {}) {
   const reason = options?.reason || "skip";
   if (reason !== "error") playback.errorStreak = 0;
   playback.resolvePrefetchId = "";
-  const repeatOne = queue.getRepeatMode() === "one";
+  const repeatOne = getRepeatMode() === "one";
 
   if (repeatOne && reason === "ended" && currentTrack) {
     if (sleep.mode === "track") {
@@ -1396,8 +1411,8 @@ const REPEAT_LABEL = { off: "Repetir: no", all: "Repetir: todo", one: "Repetir: 
 
 function cycleRepeat() {
   const order = ["off", "all", "one"];
-  const next = order[(order.indexOf(queue.getRepeatMode()) + 1) % order.length];
-  queue.repeatMode(next);
+  const next = order[(order.indexOf(getRepeatMode()) + 1) % order.length];
+  setRepeatMode(next);
   Storage.saveRepeatMode(next);
   ui.toastMessage(REPEAT_LABEL[next]);
   syncControlChips();
@@ -1450,7 +1465,7 @@ function cycleSleepTimer() {
 async function fadeOutAndPause() {
   if (sleep.fading) return;
   sleep.fading = true;
-  const original = Number(ui.elements.volumeBar?.value ?? 75);
+  const original = getBarVolume(75);
   const steps = 30;
   for (let i = 1; i <= steps && isPlaying; i++) {
     player?.setVolume?.(original * (1 - i / steps));
@@ -1491,7 +1506,7 @@ function saveResumeState(force = false) {
         duration: playback.lastDuration || getDuration() || 0,
         thumbnail: getTrackArtwork(currentTrack)
       },
-      position: Math.floor(position),
+      position: Math.max(0, Math.floor(position)),
       at: t
     })
   );
@@ -1507,7 +1522,7 @@ function restoreSession() {
     currentTrack = track;
     queue.setCurrent(track, { saveHistory: false });
     playback.pendingResume = true;
-    playback.resumeAt = Number(data.position) || 0;
+    playback.resumeAt = Math.max(0, Number(data.position) || 0);
     ui.setCurrentTrack(track, library.isFavorite(track.videoId));
     polishFullPlayerMetadata(track);
     ui.setProgress(playback.resumeAt, 0);
@@ -1524,7 +1539,7 @@ function restoreSession() {
     try { localStorage.removeItem(RESUME_KEY); } catch {}
   }
   const repeat = Storage.getRepeatMode?.();
-  if (repeat) queue.repeatMode(repeat);
+  if (repeat) setRepeatMode(repeat);
 }
 
 /* =========================================================================
@@ -2033,7 +2048,7 @@ function syncControlChips() {
   };
   set("shunelAutoplayToggle", brain.settings.autoplay, brain.settings.autoplay ? "Autoplay: sí" : "Autoplay: no");
   set("shunelShuffleToggle", isShuffleOn(), isShuffleOn() ? "Aleatorio: sí" : "Aleatorio: no");
-  set("shunelRepeatToggle", queue.getRepeatMode() !== "off", REPEAT_LABEL[queue.getRepeatMode()] || REPEAT_LABEL.off);
+  set("shunelRepeatToggle", getRepeatMode() !== "off", REPEAT_LABEL[getRepeatMode()] || REPEAT_LABEL.off);
   set("shunelSleepToggle", sleep.mode !== "off", sleepLabel());
 
   const extendBtn = document.getElementById("shunelSleepExtend");
@@ -2047,7 +2062,7 @@ function syncControlChips() {
   }
   const fullRepeat = document.getElementById("fullRepeatButton");
   if (fullRepeat) {
-    const mode = queue.getRepeatMode();
+    const mode = getRepeatMode();
     const active = mode !== "off";
     fullRepeat.classList.toggle("active", active);
     fullRepeat.dataset.repeatMode = mode;
@@ -2272,7 +2287,6 @@ function renderAIMessage(role, content) {
   return message;
 }
 
-// Memoria a largo plazo de la IA: gustos que el usuario le ha contado.
 function readAIMemory() {
   try {
     const saved = JSON.parse(localStorage.getItem(AI_MEMORY_KEY) || "[]");
@@ -2634,7 +2648,6 @@ function syncVideoOverlayPosition() {
     }
   }
 
-  // En reposo: tamaño real 320x180 detrás del fondo para conservar segundo plano en iOS
   ytStage.style.setProperty("position", "fixed", "important");
   ytStage.style.setProperty("top", "auto", "important");
   ytStage.style.setProperty("left", "0", "important");
@@ -2744,14 +2757,16 @@ function closeFullPlayer() {
 
 function handleSeekInput(event) {
   if (!player) return;
+  const rawValue = Number(event?.target?.value);
+  if (!Number.isFinite(rawValue)) return;
   const duration = getDuration();
   if (playback.pendingResume) {
-    playback.resumeAt = Number(event.target.value) || 0;
+    playback.resumeAt = Math.max(0, rawValue);
     ui.setProgress(playback.resumeAt, duration);
     saveResumeState(true);
     return;
   }
-  seekTo(Math.max(0, Math.min(Number(event.target.value), duration || Infinity)));
+  seekTo(Math.max(0, Math.min(rawValue, duration || Infinity)));
 }
 
 async function shareCurrentTrack() {
@@ -2884,6 +2899,7 @@ function bindPlayerEvents() {
   });
   ui.elements.volumeBar?.addEventListener("input", event => {
     const val = Number(event.target.value);
+    if (!Number.isFinite(val)) return;
     safeStorageSet(localStorage, VOLUME_KEY, String(val));
     if (val > 0 && playback.muted) {
       playback.muted = false;
@@ -2905,7 +2921,6 @@ function bindPlayerEvents() {
     openFullPlayer();
   };
 
-  // capture: true evita que algún hijo intercepte el clic antes de abrir #fullPlayer
   dock?.addEventListener("click", handleDockActivate, { capture: true });
   nowPlaying?.addEventListener("click", handleDockActivate);
 
@@ -2955,6 +2970,13 @@ function bindKeyboard() {
     const lower = key.length === 1 ? key.toLowerCase() : key;
     const onButton = event.target instanceof Element && event.target.closest("button, a");
 
+    if (key === "/") {
+      event.preventDefault();
+      if (ui.state?.fullPlayerOpen) closeFullPlayer();
+      navigateToView("search");
+      requestAnimationFrame(() => ui.elements.input?.focus());
+      return;
+    }
     if (key === "?") {
       event.preventDefault();
       ui.toastMessage("Atajos: Espacio/K play · ←/→ ±5s · Shift+←/→ pista · M silencio · L fav · S aleatorio · R repetir · Q cola · F expandir · / buscar");
@@ -3120,10 +3142,10 @@ function handlePlayerError(payload) {
   playback.watchdog = null;
   const token = playback.token;
   const code = typeof payload === "object" && payload !== null ? payload.code : payload;
-  const numeric = Number(code);
+  const numeric = code !== null && code !== undefined && code !== "" ? Number(code) : NaN;
   const detail =
     (typeof payload === "object" && payload?.message) ||
-    YT_ERROR_LABELS[numeric] ||
+    (Number.isFinite(numeric) && YT_ERROR_LABELS[numeric]) ||
     (Number.isFinite(numeric) ? `Código ${numeric}` : "Error desconocido");
 
   isPlaying = false;
@@ -3152,7 +3174,7 @@ function handlePlayerError(payload) {
     return;
   }
 
-  if (UNPLAYABLE.has(numeric) && currentTrack) {
+  if (Number.isFinite(numeric) && UNPLAYABLE.has(numeric) && currentTrack) {
     brain.block(currentTrack.videoId, numeric === 100 ? 30 * 24 * 3600 * 1000 : 7 * 24 * 3600 * 1000);
   }
 
@@ -3204,7 +3226,6 @@ function handleStateChange(state) {
       const duration = getDuration();
       if (!duration || target < duration - 10) {
         seekTo(target);
-        // Safari iOS suele ignorar el primer seekTo al instante de entrar en PLAYING
         setTimeout(() => {
           if (isPlaying && playback.resumeAt === target) {
             if (getPosition() < target - 3) {
@@ -3257,12 +3278,15 @@ function handleEnded() {
 function initializePlayer() {
   hideYouTubeStageFromFlow();
   if (player) return;
-  let savedVolume = Number(ui.elements.volumeBar?.value ?? 75);
+  let savedVolume = getBarVolume(75);
   try {
-    const storedVol = Number(localStorage.getItem(VOLUME_KEY));
-    if (Number.isFinite(storedVol) && storedVol >= 0 && storedVol <= 100) {
-      savedVolume = storedVol;
-      if (ui.elements.volumeBar) ui.elements.volumeBar.value = String(storedVol);
+    const rawStored = localStorage.getItem(VOLUME_KEY);
+    if (rawStored !== null && rawStored !== "") {
+      const storedVol = Number(rawStored);
+      if (Number.isFinite(storedVol) && storedVol >= 0 && storedVol <= 100) {
+        savedVolume = storedVol;
+        if (ui.elements.volumeBar) ui.elements.volumeBar.value = String(storedVol);
+      }
     }
   } catch {}
 
@@ -3425,11 +3449,11 @@ function exposeDebugAPI() {
       phase: playback.phase,
       isPlaying,
       listened: Math.round(playback.listened),
-      volume: Number(ui.elements.volumeBar?.value ?? 75),
+      volume: getBarVolume(75),
       muted: playback.muted,
       radioActive: Boolean(getRadioState()?.tracks?.length),
       queue: queue.getItems().map(item => `${isAutoplayItem(item) ? "[auto] " : ""}${item.title}`),
-      repeat: queue.getRepeatMode(),
+      repeat: getRepeatMode(),
       shuffle: isShuffleOn(),
       autoplay: brain.settings.autoplay,
       sleep: sleepLabel(),
@@ -3531,7 +3555,7 @@ function setupHomeSectionTabs() {
     HOME_TABS.forEach(tab => {
       const btn = makeElement("button", "shunel-tab-btn", tab.label);
       btn.type = "button";
-      btn.role = "tab";
+      btn.setAttribute("role", "tab");
       btn.dataset.homeTab = tab.id;
       btn.setAttribute("aria-selected", "false");
 
