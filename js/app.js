@@ -2697,6 +2697,12 @@ function syncFullPlayerDOM(open) {
   document.body.classList.toggle("full-player-open", open);
   if (ui.state) ui.state.fullPlayerOpen = open;
 
+  const mainContent = document.getElementById("main-content");
+  if (mainContent) {
+    mainContent.inert = Boolean(open);
+    mainContent.setAttribute("aria-hidden", String(Boolean(open)));
+  }
+
   if (open) {
     fullPlayer.style.setProperty("position", "fixed", "important");
     fullPlayer.style.setProperty("inset", "0", "important");
@@ -2710,9 +2716,9 @@ function syncFullPlayerDOM(open) {
     fullPlayer.style.removeProperty("inset");
     fullPlayer.style.removeProperty("opacity");
     fullPlayer.style.removeProperty("visibility");
-    fullPlayer.style.removeProperty("pointer-events");
     fullPlayer.style.removeProperty("transform");
     fullPlayer.style.removeProperty("z-index");
+    fullPlayer.style.setProperty("pointer-events", "none", "important");
   }
 }
 
@@ -3613,6 +3619,11 @@ function initialize() {
 
   bindEvents();
   setupMediaSession();
+  const mainContentEl = document.getElementById("main-content");
+  if (mainContentEl) {
+    mainContentEl.inert = false;
+    mainContentEl.setAttribute("aria-hidden", "false");
+  }
   ui.setCurrentTrack(null, false);
   ui.setPlaying(false);
   updateMediaPlaybackState(false);
